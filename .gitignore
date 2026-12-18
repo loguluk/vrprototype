@@ -1,0 +1,25 @@
+# Игнорируем папки сборки
+/Binaries/
+/Build/
+/DerivedDataCache/
+/Intermediate/
+/Saved/
+/Windows/
+/Android_ASTC/
+/1/
+/*/Android_ASTC/
+/Plugins/*/Intermediate/
+/Plugins/*/Binaries/
+
+# Игнорируем файлы IDE
+.vs/
+.idea/
+*.sln
+*.suo
+*.user
+*.VC.db
+
+# Игнорируем служебные файлы
+Thumbs.db
+.DS_Store
+*.log

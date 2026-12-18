@@ -1,0 +1,122 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "{29D58CC6-4580-2D37-69EB-7999CF60C03C}",
+	"Category": "",
+	"Description": "",
+	"Modules": [
+		{
+			"Name": "vrPrototype",
+			"Type": "Runtime",
+			"LoadingPhase": "Default",
+			"AdditionalDependencies": [
+				"Engine"
+			]
+		}
+	],
+	"Plugins": [
+		{
+			"Name": "PICOXR",
+			"Enabled": true,
+			"SupportedTargetPlatforms": [
+				"Win64",
+				"Android"
+			],
+			"MarketplaceURL": "https://publish.unrealengine.com/v3/edit-product/7932d7fc2aad4216b1b01644950f6fcc"
+		},
+		{
+			"Name": "OpenCV",
+			"Enabled": true
+		},
+		{
+			"Name": "OpenCVLensDistortion",
+			"Enabled": true
+		},
+		{
+			"Name": "MediaPipe4UGStreamer",
+			"Enabled": false
+		},
+		{
+			"Name": "GStreamer",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4UBVH",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4UNvAR",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4ULiveLink",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4UMotion",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4ULLMSpeech",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4ULLM",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4USpeech",
+			"Enabled": false
+		},
+		{
+			"Name": "MediaPipe4U",
+			"Enabled": false
+		},
+		{
+			"Name": "SkeletalMeshModelingTools",
+			"Enabled": true
+		},
+		{
+			"Name": "BluetoothSupport",
+			"Enabled": false
+		},
+		{
+			"Name": "VisualStudioCodeSourceCodeAccess",
+			"Enabled": false
+		},
+		{
+			"Name": "VisualStudioSourceCodeAccess",
+			"Enabled": false
+		},
+		{
+			"Name": "BleUtilities",
+			"Enabled": true,
+			"MarketplaceURL": "com.epicgames.launcher://ue/marketplace/content/9ad1594e91da4da1aa72fb617697c9f7"
+		},
+		{
+			"Name": "AndroidPermission",
+			"Enabled": true
+		},
+		{
+			"Name": "StaticMeshEditorModeling",
+			"Enabled": true
+		},
+		{
+			"Name": "UnrealOpenCode",
+			"Enabled": true
+		}
+	],
+	"TargetPlatforms": [
+		"Android",
+		"IOS",
+		"Linux",
+		"Mac",
+		"PS4",
+		"PS5",
+		"Windows",
+		"WindowsNoEditor",
+		"Switch",
+		"XboxOne",
+		"XSX",
+		"HoloLens"
+	]
+}
