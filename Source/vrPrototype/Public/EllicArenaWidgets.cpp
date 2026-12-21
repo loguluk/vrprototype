@@ -439,15 +439,25 @@ void UEllicServerStatusWidget::NativeOnInitialized()
 		return;
 	}
 
-	UBorder* Root = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("Root"));
-	Root->SetBrushColor(FLinearColor(0.025f, 0.055f, 0.12f, 1.0f));
-	Root->SetPadding(FMargin(60.0f, 44.0f, 60.0f, 44.0f));
-	Root->SetHorizontalAlignment(HAlign_Center);
-	Root->SetVerticalAlignment(VAlign_Center);
+	UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("Root"));
 	WidgetTree->RootWidget = Root;
 
+	// Compact overlay panel in the top-left corner: the rest of the screen shows the VRSpectator camera
+	// so the server operator can watch the arena and the players.
+	UBorder* Panel = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("Panel"));
+	Panel->SetBrushColor(FLinearColor(0.02f, 0.045f, 0.10f, 0.80f));
+	Panel->SetPadding(FMargin(22.0f, 16.0f, 22.0f, 16.0f));
+	Panel->SetHorizontalAlignment(HAlign_Fill);
+	Panel->SetVerticalAlignment(VAlign_Top);
+	if (UCanvasPanelSlot* PanelSlot = Root->AddChildToCanvas(Panel))
+	{
+		PanelSlot->SetAnchors(FAnchors(0.0f, 0.0f, 0.0f, 0.0f));
+		PanelSlot->SetPosition(FVector2D(18.0f, 18.0f));
+		PanelSlot->SetSize(FVector2D(640.0f, 470.0f));
+	}
+
 	UVerticalBox* Main = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("Main"));
-	Root->SetContent(Main);
+	Panel->SetContent(Main);
 
 	const FLinearColor Gold(1.0f, 0.82f, 0.28f, 1.0f);
 	const FLinearColor White(0.94f, 0.96f, 1.0f, 1.0f);
@@ -464,34 +474,34 @@ void UEllicServerStatusWidget::NativeOnInitialized()
 		}
 	};
 
-	UTextBlock* Title = MakeArenaText(WidgetTree, TEXT("СЕРВЕР ЗАПУЩЕН"), 48, Gold, true);
+	UTextBlock* Title = MakeArenaText(WidgetTree, TEXT("СЕРВЕР ЗАПУЩЕН"), 32, Gold, true);
 	Title->SetAutoWrapText(false);
-	AddLine(Title, 6.0f);
+	AddLine(Title, 2.0f);
 
-	UTextBlock* Subtitle = MakeArenaText(WidgetTree, TEXT("vrPrototype · Новогодняя арена · круг 20 метров"), 23, Ice, false);
+	UTextBlock* Subtitle = MakeArenaText(WidgetTree, TEXT("vrPrototype · Новогодняя арена · круг 20 метров"), 15, Ice, false);
 	Subtitle->SetAutoWrapText(false);
-	AddLine(Subtitle, 24.0f);
+	AddLine(Subtitle, 12.0f);
 
-	PhaseText = MakeArenaText(WidgetTree, TEXT("Фаза: ожидание игроков"), 30, White, true);
+	PhaseText = MakeArenaText(WidgetTree, TEXT("Фаза: ожидание игроков"), 20, White, true);
 	PhaseText->SetAutoWrapText(false);
-	AddLine(PhaseText, 12.0f);
+	AddLine(PhaseText, 8.0f);
 
-	PlayersText = MakeArenaText(WidgetTree, TEXT("Игрок 1: не подключён\nИгрок 2: не подключён"), 25, White, false);
+	PlayersText = MakeArenaText(WidgetTree, TEXT("Игрок 1: не подключён\nИгрок 2: не подключён"), 16, White, false);
 	PlayersText->SetAutoWrapText(false);
-	AddLine(PlayersText, 14.0f);
+	AddLine(PlayersText, 8.0f);
 
-	ScoreText = MakeArenaText(WidgetTree, TEXT("Матч ещё не начался"), 28, Gold, true);
+	ScoreText = MakeArenaText(WidgetTree, TEXT("Матч ещё не начался"), 18, Gold, true);
 	ScoreText->SetAutoWrapText(false);
-	AddLine(ScoreText, 20.0f);
+	AddLine(ScoreText, 12.0f);
 
-	UTextBlock* Divider = MakeArenaText(WidgetTree, TEXT("────────────────────────────────────────────"), 20, FLinearColor(0.55f, 0.42f, 0.16f, 1.0f), false);
+	UTextBlock* Divider = MakeArenaText(WidgetTree, TEXT("────────────────────────────────────────────"), 13, FLinearColor(0.55f, 0.42f, 0.16f, 1.0f), false);
 	Divider->SetAutoWrapText(false);
-	AddLine(Divider, 18.0f);
+	AddLine(Divider, 8.0f);
 
-	ConnectionText = MakeArenaText(WidgetTree, TEXT(""), 22, Soft, false);
-	AddLine(ConnectionText, 12.0f);
+	ConnectionText = MakeArenaText(WidgetTree, TEXT(""), 14, Soft, false);
+	AddLine(ConnectionText, 8.0f);
 
-	UTextBlock* Footer = MakeArenaText(WidgetTree, TEXT("С Новым годом! 2027"), 24, Ice, true);
+	UTextBlock* Footer = MakeArenaText(WidgetTree, TEXT("С Новым годом! 2027"), 17, Ice, true);
 	Footer->SetAutoWrapText(false);
 	AddLine(Footer, 0.0f);
 }
@@ -507,8 +517,7 @@ void UEllicServerStatusWidget::Refresh(AEllicArenaGameState* GS, float DeltaSeco
 	{
 		ConnectionText->SetText(FText::FromString(
 			TEXT("Сервер работает постоянно: при выходе игроков матч сбрасывается, перезапуск не нужен.\n")
-			TEXT("Подключение игроков: в шлеме нажимайте client, пока не загрузится арена.\n")
-			TEXT("Калибровка в шлеме: зажать курок левого контроллера, навести луч на пол, отпустить.")));
+			TEXT("Подключение: в шлемах нажимайте client. Калибровка: зажать курок левого контроллера, навести луч на пол, отпустить.")));
 	}
 
 	if (PhaseText)

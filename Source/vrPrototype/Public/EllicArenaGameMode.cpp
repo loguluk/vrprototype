@@ -184,6 +184,60 @@ void AEllicArenaGameMode::BeginPlay()
 		GS->ArenaCenter = EllicArenaConst::DefaultCenter();
 		GS->NetUpdateFrequency = 30.0f;
 	}
+
+	if (GetNetMode() != NM_Client)
+	{
+		SpawnServerSpectator();
+	}
+}
+
+void AEllicArenaGameMode::SpawnServerSpectator()
+{
+	if (ServerSpectator || !GetWorld() || GetNetMode() == NM_Client)
+	{
+		return;
+	}
+	UClass* VRSpectatorClass = LoadClass<AActor>(nullptr, TEXT("/Game/blueprints/characters/VRSpectator.VRSpectator_C"));
+	if (!VRSpectatorClass)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: VRSpectator class not found for server spectator"));
+		return;
+	}
+	const FVector Center = EllicArenaConst::DefaultCenter();
+	const FVector Loc(Center.X - 1500.0f, Center.Y, 420.0f);
+	const FVector Target(Center.X, Center.Y, 80.0f);
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ServerSpectator = GetWorld()->SpawnActor<AActor>(VRSpectatorClass, Loc, (Target - Loc).Rotation(), Params);
+	if (ServerSpectator)
+	{
+		// Enable the blueprint spectator input/camera if it exposes a no-argument enable event.
+		if (UFunction* EnableFn = ServerSpectator->FindFunction(FName(TEXT("EnableVRSpectator"))))
+		{
+			if (EnableFn->ParmsSize == 0)
+			{
+				ServerSpectator->ProcessEvent(EnableFn, nullptr);
+			}
+		}
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: VRSpectator spawned for server view at (%.0f,%.0f,%.0f)"), Loc.X, Loc.Y, Loc.Z);
+		// PostLogin for the host may have run before GameMode::BeginPlay, so bind the view target here too.
+		if (IsValid(HostPC))
+		{
+			HostPC->SetViewTargetWithBlend(ServerSpectator, 0.0f);
+		}
+	}
+}
+
+void AEllicArenaGameMode::PlaceServerSpectatorAt(const FVector& Center)
+{
+	if (!IsValid(ServerSpectator))
+	{
+		return;
+	}
+	const FVector C(Center.X, Center.Y, 0.0f);
+	const FVector Loc(C.X - 1500.0f, C.Y, 420.0f);
+	const FVector Target(C.X, C.Y, 80.0f);
+	ServerSpectator->SetActorLocationAndRotation(Loc, (Target - Loc).Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
 }
 
 void AEllicArenaGameMode::PostLogin(APlayerController* NewPlayer)
@@ -197,7 +251,11 @@ void AEllicArenaGameMode::PostLogin(APlayerController* NewPlayer)
 	if (NewPlayer->GetNetConnection() == nullptr)
 	{
 		HostPC = NewPlayer;
-		UE_LOG(LogTemp, Log, TEXT("EllicArena: host controller logged in (non-playing server host)"));
+		if (IsValid(ServerSpectator))
+		{
+			NewPlayer->SetViewTargetWithBlend(ServerSpectator, 0.0f);
+		}
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: host controller logged in (non-playing server host, spectator=%s)"), IsValid(ServerSpectator) ? TEXT("yes") : TEXT("no"));
 		return;
 	}
 
@@ -338,33 +396,31 @@ void AEllicArenaGameMode::HandleSetArenaCenter(APlayerController* PC, const FVec
 	}
 	if (FindSlot(PC) < 0)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration rejected - controller has no player slot"));
 		return;
 	}
 	if (GS->Phase != EEllicArenaPhase::WaitingForPlayers && GS->Phase != EEllicArenaPhase::SideSelect)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration rejected - phase %d does not allow calibration"), static_cast<int32>(GS->Phase));
 		return;
 	}
 	if (!FMath::IsFinite(Center.X) || !FMath::IsFinite(Center.Y))
 	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration rejected - non-finite center"));
 		return;
 	}
 	FVector C(Center.X, Center.Y, 0.0f);
 	if (FMath::Abs(C.X) > 12000.0f || FMath::Abs(C.Y) > 12000.0f)
 	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration rejected - center too far (%.0f, %.0f)"), C.X, C.Y);
 		return;
-	}
-	if (APawn* P = PC->GetPawn())
-	{
-		if (FVector::Dist2D(P->GetActorLocation(), C) > 5500.0f)
-		{
-			return;
-		}
 	}
 
 	GS->ArenaCenter = C;
 	GS->ForceNetUpdate();
 	ClearProjectiles();
 	PlacePlayersAtSpawns();
+	PlaceServerSpectatorAt(C);
 	RebuildGifts();
 	UE_LOG(LogTemp, Log, TEXT("EllicArena: arena center calibrated to (%.1f, %.1f)"), C.X, C.Y);
 }

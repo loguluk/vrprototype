@@ -90,6 +90,39 @@ bool AEllicArenaPlayerController::IsAnyTriggerDown(const TArray<FKey>& Keys) con
 	return false;
 }
 
+bool AEllicArenaPlayerController::IsLeftTriggerDown() const
+{
+	// The right controller is strapped to the ELLIC frame, so every action (UI click, calibration)
+	// uses the left controller trigger. Check both the click key and the analog trigger axis:
+	// some PICO runtimes report the click key only briefly, while the axis stays reliable.
+	static const TArray<FKey> ClickKeys = {
+		FKey(FName(TEXT("PICOTouch_Left_Trigger_Click"))),
+		FKey(FName(TEXT("OculusTouch_Left_Trigger_Click"))),
+		FKey(FName(TEXT("Vive_Left_Trigger_Click"))),
+		FKey(FName(TEXT("ValveIndex_Left_Trigger_Click"))),
+		FKey(FName(TEXT("MixedReality_Left_Trigger_Click")))
+	};
+	if (IsAnyTriggerDown(ClickKeys))
+	{
+		return true;
+	}
+	static const TArray<FKey> AxisKeys = {
+		FKey(FName(TEXT("PICOTouch_Left_Trigger_Axis"))),
+		FKey(FName(TEXT("OculusTouch_Left_Trigger_Axis"))),
+		FKey(FName(TEXT("Vive_Left_Trigger_Axis"))),
+		FKey(FName(TEXT("ValveIndex_Left_Trigger_Axis"))),
+		FKey(FName(TEXT("MixedReality_Left_Trigger_Axis")))
+	};
+	for (const FKey& Key : AxisKeys)
+	{
+		if (GetInputAnalogKeyState(Key) > 0.35f)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
 int32 AEllicArenaPlayerController::ReadLocalAmmo(const APawn* InPawn) const
 {
 	if (!InPawn)
@@ -204,19 +237,15 @@ void AEllicArenaPlayerController::EnsureLocalUi()
 		MenuWidgetComp->SetVisibility(false, true);
 	}
 
-	USceneComponent* RightAim = FindPawnComponent(P, TEXT("MotionControllerRightAim"));
-	if (!RightAim)
-	{
-		RightAim = CameraComp;
-	}
 	USceneComponent* LeftAim = FindPawnComponent(P, TEXT("MotionControllerLeftAim"));
 	if (!LeftAim)
 	{
 		LeftAim = CameraComp;
 	}
 
+	// Right controller is fixed on the ELLIC frame; all UI interaction comes from the left controller.
 	InteractionComp = NewObject<UWidgetInteractionComponent>(P, TEXT("EllicUiInteraction"));
-	InteractionComp->SetupAttachment(RightAim);
+	InteractionComp->SetupAttachment(LeftAim);
 	InteractionComp->RegisterComponent();
 	InteractionComp->InteractionSource = EWidgetInteractionSource::World;
 	InteractionComp->InteractionDistance = 520.0f;
@@ -240,12 +269,7 @@ void AEllicArenaPlayerController::EnsureLocalUi()
 		C->SetVisibility(false);
 		return C;
 	};
-	RightRayMesh = MakeRay(TEXT("EllicRightRay"), RightAim);
 	LeftRayMesh = MakeRay(TEXT("EllicLeftRay"), LeftAim);
-	if (RightRayMesh && RayMatGood)
-	{
-		RightRayMesh->SetMaterial(0, RayMatGood);
-	}
 	if (LeftRayMesh && RayMatGood)
 	{
 		LeftRayMesh->SetMaterial(0, RayMatGood);
@@ -436,30 +460,150 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		}
 	}
 
-	static const TArray<FKey> RightTriggerKeys = {
-		FKey(FName(TEXT("PICOTouch_Right_Trigger_Click"))),
-		FKey(FName(TEXT("OculusTouch_Right_Trigger_Click"))),
-		FKey(FName(TEXT("Vive_Right_Trigger_Click"))),
-		FKey(FName(TEXT("ValveIndex_Right_Trigger_Click"))),
-		FKey(FName(TEXT("MixedReality_Right_Trigger_Click")))
-	};
-	const bool bRightDown = bMenuVisible && IsAnyTriggerDown(RightTriggerKeys);
+	// ---- Left controller only: UI clicks and arena calibration share the left trigger ----
+	// The right controller is fixed on the ELLIC frame, so it is never used for UI/calibration.
+	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
+	const bool bLeftDown = IsLeftTriggerDown();
 
-	if (bMenuVisible && bInteractionActive && InteractionComp)
+	const bool bHoverMenu = bMenuVisible && bInteractionActive && InteractionComp && MenuWidgetComp
+		&& InteractionComp->GetHoveredWidgetComponent() == MenuWidgetComp;
+
+	// Cancel pointer state if the menu disappears.
+	if (!bMenuVisible && bUiPointerDown)
 	{
-		if (bRightDown && !bPrevRightTrigger)
-		{
-			InteractionComp->PressPointerKey(EKeys::LeftMouseButton);
-		}
-		if (!bRightDown && bPrevRightTrigger)
+		if (InteractionComp)
 		{
 			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
 		}
+		bUiPointerDown = false;
+	}
+	// Cancel calibration if the phase no longer allows it.
+	if (!bCanCalibrate && bCalibrating)
+	{
+		bCalibrating = false;
+		bCalibValid = false;
+		if (LeftRayMesh)
+		{
+			LeftRayMesh->SetVisibility(false);
+		}
+		if (GS->LocalVisuals)
+		{
+			GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
+		}
+		bPreviewShown = false;
+	}
 
+	if (bLeftDown && !bPrevLeftTrigger)
+	{
+		// Rising edge of left trigger: if pointing at the UI panel, click the button;
+		// otherwise start arena calibration (aim at floor, release to commit).
+		if (bHoverMenu)
+		{
+			InteractionComp->PressPointerKey(EKeys::LeftMouseButton);
+			bUiPointerDown = true;
+		}
+		else if (bCanCalibrate)
+		{
+			bCalibrating = true;
+			bCalibValid = false;
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration started (left trigger)"));
+		}
+	}
+	else if (!bLeftDown && bPrevLeftTrigger)
+	{
+		// Falling edge of left trigger.
+		if (bUiPointerDown)
+		{
+			if (InteractionComp)
+			{
+				InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
+			}
+			bUiPointerDown = false;
+		}
+		if (bCalibrating)
+		{
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration released valid=%d point=(%.0f,%.0f)"), bCalibValid ? 1 : 0, CalibPoint.X, CalibPoint.Y);
+			if (bCalibValid)
+			{
+				RequestSetArenaCenter(CalibPoint);
+			}
+			bCalibrating = false;
+			bCalibValid = false;
+			if (LeftRayMesh)
+			{
+				LeftRayMesh->SetVisibility(false);
+			}
+			if (GS->LocalVisuals)
+			{
+				GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
+			}
+			bPreviewShown = false;
+		}
+	}
+	bPrevLeftTrigger = bLeftDown;
+
+	if (bCanCalibrate && bCalibrating)
+	{
+		// Held left trigger: thin ray to the floor + preview ring around the future center.
+		USceneComponent* LeftAim = FindPawnComponent(P, TEXT("MotionControllerLeftAim"));
+		if (!LeftAim)
+		{
+			LeftAim = FindPawnComponent(P, TEXT("Camera"));
+		}
+		if (LeftAim)
+		{
+			const FVector Origin = LeftAim->GetComponentLocation();
+			const FVector Dir = LeftAim->GetForwardVector();
+			bool bValid = false;
+			FVector HitPoint = FVector::ZeroVector;
+			FVector RayEnd = Origin + Dir * 420.0f;
+			if (Dir.Z < -0.05f)
+			{
+				const float T = -Origin.Z / Dir.Z;
+				if (T > 20.0f)
+				{
+					FVector FloorPoint = Origin + Dir * T;
+					FloorPoint.Z = 0.0f;
+					RayEnd = Origin + Dir * FMath::Min(T, 4800.0f);
+					if (T <= 4800.0f)
+					{
+						bValid = true;
+						HitPoint = FloorPoint;
+					}
+				}
+			}
+			bCalibValid = bValid;
+			if (bValid)
+			{
+				CalibPoint = HitPoint;
+				if (LeftRayMesh && RayMatGood)
+				{
+					LeftRayMesh->SetMaterial(0, RayMatGood);
+				}
+				UpdateRay(LeftRayMesh, Origin, HitPoint, 0.8f);
+			}
+			else
+			{
+				if (LeftRayMesh && RayMatBad)
+				{
+					LeftRayMesh->SetMaterial(0, RayMatBad);
+				}
+				UpdateRay(LeftRayMesh, Origin, RayEnd, 0.8f);
+			}
+			if (GS->LocalVisuals)
+			{
+				GS->LocalVisuals->SetCalibrationPreview(bValid, HitPoint, bValid);
+				bPreviewShown = bValid;
+			}
+		}
+	}
+	else if (bMenuVisible && InteractionComp)
+	{
+		// Pointer ray from the left controller: shows where the left trigger will click.
 		const FVector Start = InteractionComp->GetComponentLocation();
 		const FVector Dir = InteractionComp->GetForwardVector();
-		float RayLen = 360.0f;
-		if (InteractionComp->GetHoveredWidgetComponent() == MenuWidgetComp)
+		float RayLen = 260.0f;
+		if (bHoverMenu)
 		{
 			const FHitResult& Hit = InteractionComp->GetLastHitResult();
 			if (Hit.bBlockingHit)
@@ -467,36 +611,14 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 				RayLen = FMath::Clamp(static_cast<float>((Hit.Location - Start).Size()), 10.0f, 500.0f);
 			}
 		}
-		UpdateRay(RightRayMesh, Start, Start + Dir * RayLen, 0.8f);
+		if (LeftRayMesh && RayMatGood)
+		{
+			LeftRayMesh->SetMaterial(0, RayMatGood);
+		}
+		UpdateRay(LeftRayMesh, Start, Start + Dir * RayLen, 0.7f);
 	}
 	else
 	{
-		if (bPrevRightTrigger && InteractionComp)
-		{
-			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
-		}
-		if (RightRayMesh)
-		{
-			RightRayMesh->SetVisibility(false);
-		}
-	}
-	bPrevRightTrigger = bRightDown;
-
-	// ---- Left controller calibration (press, aim at the floor, release) ----
-	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
-	static const TArray<FKey> LeftTriggerKeys = {
-		FKey(FName(TEXT("PICOTouch_Left_Trigger_Click"))),
-		FKey(FName(TEXT("OculusTouch_Left_Trigger_Click"))),
-		FKey(FName(TEXT("Vive_Left_Trigger_Click"))),
-		FKey(FName(TEXT("ValveIndex_Left_Trigger_Click"))),
-		FKey(FName(TEXT("MixedReality_Left_Trigger_Click")))
-	};
-	const bool bLeftDown = bCanCalibrate && IsAnyTriggerDown(LeftTriggerKeys);
-
-	if (!bCanCalibrate)
-	{
-		bCalibrating = false;
-		bCalibValid = false;
 		if (LeftRayMesh)
 		{
 			LeftRayMesh->SetVisibility(false);
@@ -505,108 +627,6 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		{
 			GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
 			bPreviewShown = false;
-		}
-	}
-	else
-	{
-		if (bLeftDown && !bCalibrating)
-		{
-			bCalibrating = true;
-			bCalibValid = false;
-		}
-
-		if (bCalibrating)
-		{
-			if (!bLeftDown)
-			{
-				// Trigger released: commit the last valid floor point.
-				if (bCalibValid)
-				{
-					RequestSetArenaCenter(CalibPoint);
-				}
-				bCalibrating = false;
-				bCalibValid = false;
-				if (LeftRayMesh)
-				{
-					LeftRayMesh->SetVisibility(false);
-				}
-				if (GS->LocalVisuals)
-				{
-					GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
-				}
-				bPreviewShown = false;
-			}
-			else
-			{
-				USceneComponent* LeftAim = FindPawnComponent(P, TEXT("MotionControllerLeftAim"));
-				if (!LeftAim)
-				{
-					LeftAim = FindPawnComponent(P, TEXT("Camera"));
-				}
-				if (LeftAim)
-				{
-					const FVector Origin = LeftAim->GetComponentLocation();
-					const FVector Dir = LeftAim->GetForwardVector();
-					bool bValid = false;
-					FVector HitPoint = FVector::ZeroVector;
-					FVector RayEnd = FVector::ZeroVector;
-					if (Dir.Z < -0.05f)
-					{
-						const float T = -Origin.Z / Dir.Z;
-						if (T > 20.0f)
-						{
-							FVector FloorPoint = Origin + Dir * T;
-							FloorPoint.Z = 0.0f;
-							const float CapT = FMath::Min(T, 4800.0f);
-							RayEnd = Origin + Dir * CapT;
-							if (T <= 4800.0f)
-							{
-								bValid = true;
-								HitPoint = FloorPoint;
-							}
-						}
-					}
-					if (!bValid && RayEnd.IsNearlyZero())
-					{
-						RayEnd = Origin + Dir * 420.0f;
-					}
-					bCalibValid = bValid;
-					if (bValid)
-					{
-						CalibPoint = HitPoint;
-						if (LeftRayMesh && RayMatGood)
-						{
-							LeftRayMesh->SetMaterial(0, RayMatGood);
-						}
-						UpdateRay(LeftRayMesh, Origin, HitPoint, 0.8f);
-					}
-					else
-					{
-						if (LeftRayMesh && RayMatBad)
-						{
-							LeftRayMesh->SetMaterial(0, RayMatBad);
-						}
-						UpdateRay(LeftRayMesh, Origin, RayEnd, 0.8f);
-					}
-					if (GS->LocalVisuals)
-					{
-						GS->LocalVisuals->SetCalibrationPreview(bValid, HitPoint, bValid);
-						bPreviewShown = bValid;
-					}
-				}
-			}
-		}
-		else
-		{
-			if (LeftRayMesh)
-			{
-				LeftRayMesh->SetVisibility(false);
-			}
-			if (bPreviewShown && GS->LocalVisuals)
-			{
-				GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
-				bPreviewShown = false;
-			}
 		}
 	}
 

@@ -70,6 +70,7 @@ private:
 	void UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness);
 	USceneComponent* FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const;
 	bool IsAnyTriggerDown(const TArray<FKey>& Keys) const;
+	bool IsLeftTriggerDown() const;
 	int32 ReadLocalAmmo(const APawn* InPawn) const;
 	void SetLocalAmmo(APawn* InPawn, int32 NewAmmo) const;
 
@@ -87,9 +88,6 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UWidgetInteractionComponent> InteractionComp;
-
-	UPROPERTY()
-	TObjectPtr<UStaticMeshComponent> RightRayMesh;
 
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> LeftRayMesh;
@@ -110,7 +108,8 @@ private:
 	bool bPawnInputEnabled = false;
 	bool bMenuVisibleLast = false;
 	bool bInteractionActive = false;
-	bool bPrevRightTrigger = false;
+	bool bPrevLeftTrigger = false;
+	bool bUiPointerDown = false;
 	bool bCalibrating = false;
 	bool bCalibValid = false;
 	bool bPreviewShown = false;

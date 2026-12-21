@@ -51,6 +51,8 @@ private:
 	void DeactivateWanderers();
 	void FreezeWanderers(bool bFreeze);
 	void ClearProjectiles();
+	void SpawnServerSpectator();
+	void PlaceServerSpectatorAt(const FVector& Center);
 
 	int32 ResolveShooterSlot(AActor* Proj, const FVector& SpawnLoc) const;
 	void UpdateProjectiles(float DeltaSeconds);
@@ -66,6 +68,9 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<APlayerController> HostPC;
+
+	UPROPERTY()
+	TObjectPtr<AActor> ServerSpectator;
 
 	UPROPERTY()
 	TSubclassOf<APawn> VRPawnClass;
