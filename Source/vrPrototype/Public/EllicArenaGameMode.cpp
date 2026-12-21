@@ -1,0 +1,1050 @@
+#include "EllicArenaGameMode.h"
+#include "EllicArenaGameState.h"
+#include "EllicArenaPlayerController.h"
+#include "EllicArenaActors.h"
+#include "EllicArenaStyle.h"
+#include "Engine/World.h"
+#include "EngineUtils.h"
+#include "GameFramework/GameSession.h"
+#include "GameFramework/ProjectileMovementComponent.h"
+#include "OnlineSubsystem.h"
+#include "Interfaces/OnlineSessionInterface.h"
+#include "Interfaces/OnlineIdentityInterface.h"
+#include "OnlineSessionSettings.h"
+
+AEllicArenaGameMode::AEllicArenaGameMode()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	PlayerControllerClass = AEllicArenaPlayerController::StaticClass();
+	GameStateClass = AEllicArenaGameState::StaticClass();
+	DefaultPawnClass = nullptr;
+	HUDClass = nullptr;
+	bStartPlayersAsSpectators = false;
+}
+
+void AEllicArenaGameMode::InitGame(const FString& MapName, const FString& Options, FString& ErrorMessage)
+{
+	Super::InitGame(MapName, Options, ErrorMessage);
+	VRPawnClass = LoadClass<APawn>(nullptr, TEXT("/Game/blueprints/characters/VRPawn.VRPawn_C"));
+	if (!VRPawnClass)
+	{
+		UE_LOG(LogTemp, Error, TEXT("EllicArena: failed to load VRPawn class /Game/blueprints/characters/VRPawn"));
+	}
+}
+
+AEllicArenaGameState* AEllicArenaGameMode::GetArenaGS() const
+{
+	return GetWorld() ? GetWorld()->GetGameState<AEllicArenaGameState>() : nullptr;
+}
+
+APlayerController* AEllicArenaGameMode::GetSlotPC(int32 Slot) const
+{
+	return Slot == 0 ? Slot0PC.Get() : (Slot == 1 ? Slot1PC.Get() : nullptr);
+}
+
+int32 AEllicArenaGameMode::FindSlot(const APlayerController* PC) const
+{
+	if (!PC)
+	{
+		return -1;
+	}
+	if (Slot0PC == PC)
+	{
+		return 0;
+	}
+	if (Slot1PC == PC)
+	{
+		return 1;
+	}
+	return -1;
+}
+
+int32 AEllicArenaGameMode::FindFreeSlot() const
+{
+	if (!Slot0PC)
+	{
+		return 0;
+	}
+	if (!Slot1PC)
+	{
+		return 1;
+	}
+	return -1;
+}
+
+int32 AEllicArenaGameMode::NumRemotePlayers() const
+{
+	return (Slot0PC ? 1 : 0) + (Slot1PC ? 1 : 0);
+}
+
+EEllicSide AEllicArenaGameMode::GetSideOfSlot(int32 Slot) const
+{
+	const AEllicArenaGameState* GS = GetArenaGS();
+	return GS ? GS->GetSide(Slot) : EEllicSide::None;
+}
+
+UClass* AEllicArenaGameMode::GetDefaultPawnClassForController_Implementation(AController* InController)
+{
+	if (InController && InController->GetNetConnection() == nullptr)
+	{
+		// The PC server / listen host does not play and does not get a VR pawn.
+		return nullptr;
+	}
+	return VRPawnClass ? VRPawnClass.Get() : nullptr;
+}
+
+void AEllicArenaGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
+{
+	if (!NewPlayer)
+	{
+		return;
+	}
+	if (NewPlayer->GetNetConnection() == nullptr)
+	{
+		// Host controller: no player pawn, only the server status screen.
+		return;
+	}
+	Super::HandleStartingNewPlayer_Implementation(NewPlayer);
+}
+
+void AEllicArenaGameMode::EnsureLanSession()
+{
+	if (bSessionAdjusted || GetNetMode() == NM_Client)
+	{
+		return;
+	}
+	bSessionAdjusted = true;
+
+	IOnlineSubsystem* Online = IOnlineSubsystem::Get();
+	if (!Online)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: no online subsystem; LAN session not adjusted"));
+		return;
+	}
+	IOnlineSessionPtr Sessions = Online->GetSessionInterface();
+	if (!Sessions.IsValid())
+	{
+		return;
+	}
+
+	FNamedOnlineSession* Existing = Sessions->GetNamedSession(NAME_GameSession);
+	FOnlineSessionSettings Settings;
+	if (Existing)
+	{
+		Settings = Existing->SessionSettings;
+	}
+	// 3 = PC host + two headsets. Re-create to reset NumOpenPublicConnections for both clients.
+	Settings.NumPublicConnections = 3;
+	Settings.NumPrivateConnections = 0;
+	Settings.bIsLANMatch = true;
+	Settings.bShouldAdvertise = true;
+	Settings.bAllowJoinInProgress = true;
+	Settings.bAllowInvites = false;
+	Settings.bUsesPresence = false;
+	Settings.bAllowJoinViaPresence = false;
+
+	if (Existing)
+	{
+		Sessions->DestroySession(NAME_GameSession);
+	}
+	const bool bCreated = Sessions->CreateSession(0, NAME_GameSession, Settings);
+	if (bCreated)
+	{
+		Sessions->StartSession(NAME_GameSession);
+		if (IOnlineIdentityPtr Identity = Online->GetIdentityInterface())
+		{
+			TSharedPtr<const FUniqueNetId> UserId = Identity->GetUniquePlayerId(0);
+			if (UserId.IsValid())
+			{
+				Sessions->RegisterPlayer(NAME_GameSession, *UserId, false);
+			}
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: LAN session ensured (created=%d, public=3)"), bCreated ? 1 : 0);
+}
+
+void AEllicArenaGameMode::BeginPlay()
+{
+	Super::BeginPlay();
+	double TestSeconds = 0.0;
+	if (FParse::Value(FCommandLine::Get(), TEXT("EllicMatchSeconds="), TestSeconds) && TestSeconds > 0.0)
+	{
+		TestMatchDuration = static_cast<float>(TestSeconds);
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: TEST match duration overridden to %.1f s"), TestMatchDuration);
+	}
+	EnsureLanSession();
+
+	if (AEllicArenaGameState* GS = GetArenaGS())
+	{
+		GS->Phase = EEllicArenaPhase::WaitingForPlayers;
+		GS->RemainingTime = TestMatchDuration > 0.0f ? TestMatchDuration : EllicArenaConst::MatchDuration;
+		GS->Score0 = GS->Score1 = 0;
+		GS->Side0 = GS->Side1 = EEllicSide::None;
+		GS->bSlot0Connected = GS->bSlot1Connected = false;
+		GS->ArenaCenter = EllicArenaConst::DefaultCenter();
+		GS->NetUpdateFrequency = 30.0f;
+	}
+}
+
+void AEllicArenaGameMode::PostLogin(APlayerController* NewPlayer)
+{
+	Super::PostLogin(NewPlayer);
+	if (!NewPlayer)
+	{
+		return;
+	}
+
+	if (NewPlayer->GetNetConnection() == nullptr)
+	{
+		HostPC = NewPlayer;
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: host controller logged in (non-playing server host)"));
+		return;
+	}
+
+	const int32 Free = FindFreeSlot();
+	if (Free < 0)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: rejecting extra remote player, two slots are full"));
+		if (GameSession)
+		{
+			GameSession->KickPlayer(NewPlayer, FText::FromString(TEXT("Сервер заполнен: уже подключены два шлема.")));
+		}
+		return;
+	}
+
+	if (Free == 0)
+	{
+		Slot0PC = NewPlayer;
+	}
+	else
+	{
+		Slot1PC = NewPlayer;
+	}
+
+	if (AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(NewPlayer))
+	{
+		APC->SetArenaSlot(Free);
+	}
+	if (APawn* P = NewPlayer->GetPawn())
+	{
+		P->SetReplicateMovement(true);
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: remote player assigned slot %d (connected=%d)"), Free, NumRemotePlayers());
+	ResetToWaiting(true);
+}
+
+void AEllicArenaGameMode::Logout(AController* Exiting)
+{
+	Super::Logout(Exiting);
+	if (!Exiting)
+	{
+		return;
+	}
+	if (Exiting == HostPC)
+	{
+		HostPC = nullptr;
+		return;
+	}
+
+	bool bWasRemote = false;
+	if (Slot0PC == Exiting)
+	{
+		Slot0PC = nullptr;
+		bWasRemote = true;
+	}
+	if (Slot1PC == Exiting)
+	{
+		Slot1PC = nullptr;
+		bWasRemote = true;
+	}
+
+	if (bWasRemote)
+	{
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: remote player disconnected; resetting match and keeping server alive (connected=%d)"), NumRemotePlayers());
+		// Server keeps running. Remaining player sees "waiting for second player"; new/reconnecting headsets may join.
+		ResetToWaiting(true);
+	}
+}
+
+void AEllicArenaGameMode::ResetToWaiting(bool bRebuildGiftsNow)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+
+	GS->Phase = (NumRemotePlayers() >= 2) ? EEllicArenaPhase::SideSelect : EEllicArenaPhase::WaitingForPlayers;
+	GS->RemainingTime = TestMatchDuration > 0.0f ? TestMatchDuration : EllicArenaConst::MatchDuration;
+	GS->Score0 = 0;
+	GS->Score1 = 0;
+	GS->Side0 = EEllicSide::None;
+	GS->Side1 = EEllicSide::None;
+	GS->bSlot0Connected = (Slot0PC != nullptr);
+	GS->bSlot1Connected = (Slot1PC != nullptr);
+	GS->PopupSerial++;
+	GS->PopupSlot = -1;
+	GS->PopupPoints = 0;
+
+	DeactivateWanderers();
+	ClearProjectiles();
+	PlacePlayersAtSpawns();
+	if (bRebuildGiftsNow)
+	{
+		RebuildGifts();
+	}
+	GS->ForceNetUpdate();
+}
+
+void AEllicArenaGameMode::PlacePlayerAtSpawn(APlayerController* PC, int32 Slot)
+{
+	if (!PC)
+	{
+		return;
+	}
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	const FVector Loc = GS->GetSpawnLocation(Slot);
+	const FRotator Rot = GS->GetSpawnRotation(Slot);
+	if (APawn* P = PC->GetPawn())
+	{
+		P->SetActorLocationAndRotation(Loc, Rot, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	if (AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(PC))
+	{
+		if (APC->GetNetConnection() != nullptr)
+		{
+			APC->ClientTeleportPawn(Loc, Rot);
+		}
+	}
+}
+
+void AEllicArenaGameMode::PlacePlayersAtSpawns()
+{
+	PlacePlayerAtSpawn(Slot0PC, 0);
+	PlacePlayerAtSpawn(Slot1PC, 1);
+}
+
+void AEllicArenaGameMode::HandleSetArenaCenter(APlayerController* PC, const FVector& Center)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS || !PC)
+	{
+		return;
+	}
+	if (FindSlot(PC) < 0)
+	{
+		return;
+	}
+	if (GS->Phase != EEllicArenaPhase::WaitingForPlayers && GS->Phase != EEllicArenaPhase::SideSelect)
+	{
+		return;
+	}
+	if (!FMath::IsFinite(Center.X) || !FMath::IsFinite(Center.Y))
+	{
+		return;
+	}
+	FVector C(Center.X, Center.Y, 0.0f);
+	if (FMath::Abs(C.X) > 12000.0f || FMath::Abs(C.Y) > 12000.0f)
+	{
+		return;
+	}
+	if (APawn* P = PC->GetPawn())
+	{
+		if (FVector::Dist2D(P->GetActorLocation(), C) > 5500.0f)
+		{
+			return;
+		}
+	}
+
+	GS->ArenaCenter = C;
+	GS->ForceNetUpdate();
+	ClearProjectiles();
+	PlacePlayersAtSpawns();
+	RebuildGifts();
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: arena center calibrated to (%.1f, %.1f)"), C.X, C.Y);
+}
+
+void AEllicArenaGameMode::HandleSelectSide(APlayerController* PC, EEllicSide Side)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS || !PC || Side == EEllicSide::None)
+	{
+		return;
+	}
+	const int32 Slot = FindSlot(PC);
+	if (Slot < 0 || GS->Phase != EEllicArenaPhase::SideSelect)
+	{
+		return;
+	}
+	const int32 Other = AEllicArenaGameState::OtherSlot(Slot);
+	if (GS->GetSide(Other) == Side)
+	{
+		return;
+	}
+	if (GS->GetSide(Slot) == Side)
+	{
+		return;
+	}
+	GS->bSlot0Connected = (Slot0PC != nullptr);
+	GS->bSlot1Connected = (Slot1PC != nullptr);
+	if (Slot == 0)
+	{
+		GS->Side0 = Side;
+	}
+	else
+	{
+		GS->Side1 = Side;
+	}
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: slot %d selected side %d"), Slot, static_cast<int32>(Side));
+
+	if (GS->Side0 != EEllicSide::None && GS->Side1 != EEllicSide::None)
+	{
+		BeginMatch();
+	}
+	else
+	{
+		GS->ForceNetUpdate();
+	}
+}
+
+void AEllicArenaGameMode::HandleRestartMatch(APlayerController* PC)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS || !PC || FindSlot(PC) < 0)
+	{
+		return;
+	}
+	if (GS->Phase != EEllicArenaPhase::Finished)
+	{
+		return;
+	}
+	if (GS->Side0 == EEllicSide::None || GS->Side1 == EEllicSide::None || GS->Side0 == GS->Side1)
+	{
+		return;
+	}
+	BeginMatch();
+}
+
+void AEllicArenaGameMode::BeginMatch()
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	GS->Phase = EEllicArenaPhase::Playing;
+	GS->RemainingTime = TestMatchDuration > 0.0f ? TestMatchDuration : EllicArenaConst::MatchDuration;
+	GS->Score0 = 0;
+	GS->Score1 = 0;
+	GS->PopupSerial++;
+	GS->PopupSlot = -1;
+	GS->PopupPoints = 0;
+
+	ClearProjectiles();
+	PlacePlayersAtSpawns();
+	SpawnWanderersIfNeeded();
+	ActivateWanderers();
+	RebuildGifts();
+	GS->ForceNetUpdate();
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: match started (sides: slot0=%d slot1=%d, center %.0f,%.0f)"), static_cast<int32>(GS->Side0), static_cast<int32>(GS->Side1), GS->ArenaCenter.X, GS->ArenaCenter.Y);
+}
+
+void AEllicArenaGameMode::FinishMatch()
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	GS->RemainingTime = 0.0f;
+	GS->Phase = EEllicArenaPhase::Finished;
+	FreezeWanderers(true);
+	ClearProjectiles();
+	GS->ForceNetUpdate();
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: match finished %d:%d"), GS->Score0, GS->Score1);
+}
+
+void AEllicArenaGameMode::RebuildGifts()
+{
+	for (AEllicGift* G : Gifts)
+	{
+		if (IsValid(G))
+		{
+			G->Destroy();
+		}
+	}
+	Gifts.Reset();
+
+	AEllicArenaGameState* GS = GetArenaGS();
+	UWorld* World = GetWorld();
+	if (!GS || !World)
+	{
+		return;
+	}
+	FVector Center = GS->ArenaCenter;
+	Center.Z = 0.0f;
+
+	static const FVector2D Offsets[EllicArenaConst::GiftCount] = {
+		FVector2D(-650.0f, -450.0f),
+		FVector2D(-180.0f, -620.0f),
+		FVector2D(320.0f, -480.0f),
+		FVector2D(710.0f, -140.0f),
+		FVector2D(-720.0f, 70.0f),
+		FVector2D(-260.0f, -160.0f),
+		FVector2D(230.0f, 130.0f),
+		FVector2D(680.0f, 380.0f),
+		FVector2D(-540.0f, 520.0f),
+		FVector2D(40.0f, 610.0f)
+	};
+
+	for (int32 i = 0; i < EllicArenaConst::GiftCount; ++i)
+	{
+		const float Size = 48.0f + static_cast<float>(i % 4) * 8.0f; // 48..72 cm, bottom edge always at 300 cm
+		const FVector Pos = Center + FVector(Offsets[i].X, Offsets[i].Y, EllicArenaConst::GiftBottomZ + Size * 0.5f);
+		const float Yaw = static_cast<float>((i * 37) % 70) - 35.0f;
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AEllicGift* G = World->SpawnActor<AEllicGift>(AEllicGift::StaticClass(), Pos, FRotator(0.0f, Yaw, 0.0f), Params);
+		if (G)
+		{
+			G->InitGift(static_cast<uint8>(i % 6), Size);
+			Gifts.Add(G);
+		}
+	}
+}
+
+void AEllicArenaGameMode::SpawnWanderersIfNeeded()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	Wanderers.RemoveAll([](const TObjectPtr<AEllicWanderer>& W) { return !IsValid(W); });
+	int32 Sharks = 0, Robots = 0, Creepers = 0;
+	for (AEllicWanderer* W : Wanderers)
+	{
+		if (!W) continue;
+		if (W->GetKind() == EEllicWandererKind::Shark) ++Sharks;
+		else if (W->GetKind() == EEllicWandererKind::Robot) ++Robots;
+		else ++Creepers;
+	}
+
+	auto SpawnOne = [this, World](EEllicWandererKind Kind, EEllicSide Side)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		AEllicWanderer* W = World->SpawnActor<AEllicWanderer>(AEllicWanderer::StaticClass(), EllicArenaConst::DefaultCenter(), FRotator::ZeroRotator, Params);
+		if (W)
+		{
+			W->InitWanderer(Kind, Side);
+			Wanderers.Add(W);
+		}
+	};
+
+	while (Sharks < EllicArenaConst::MobsPerSide) { SpawnOne(EEllicWandererKind::Shark, EEllicSide::Sharks); ++Sharks; }
+	while (Robots < EllicArenaConst::MobsPerSide) { SpawnOne(EEllicWandererKind::Robot, EEllicSide::Robots); ++Robots; }
+	while (Creepers < EllicArenaConst::CreeperCount) { SpawnOne(EEllicWandererKind::Creeper, EEllicSide::None); ++Creepers; }
+}
+
+void AEllicArenaGameMode::ActivateWanderers()
+{
+	for (AEllicWanderer* W : Wanderers)
+	{
+		if (IsValid(W))
+		{
+			W->ServerActivateAtRandomSpawn();
+		}
+	}
+}
+
+void AEllicArenaGameMode::DeactivateWanderers()
+{
+	for (AEllicWanderer* W : Wanderers)
+	{
+		if (IsValid(W))
+		{
+			W->ServerDeactivate();
+		}
+	}
+}
+
+void AEllicArenaGameMode::FreezeWanderers(bool bFreeze)
+{
+	for (AEllicWanderer* W : Wanderers)
+	{
+		if (IsValid(W))
+		{
+			W->ServerFreeze(bFreeze);
+		}
+	}
+}
+
+void AEllicArenaGameMode::ClearProjectiles()
+{
+	for (auto& Pair : Projectiles)
+	{
+		if (AActor* A = Pair.Key.Get())
+		{
+			if (IsValid(A))
+			{
+				A->Destroy();
+			}
+		}
+	}
+	Projectiles.Reset();
+
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<AActor> It(World); It; ++It)
+		{
+			AActor* A = *It;
+			if (IsValid(A) && A->GetClass()->GetName().Equals(TEXT("Projectile_C")))
+			{
+				A->Destroy();
+			}
+		}
+	}
+}
+
+int32 AEllicArenaGameMode::ResolveShooterSlot(AActor* Proj, const FVector& SpawnLoc) const
+{
+	if (!Proj)
+	{
+		return -1;
+	}
+	TArray<AActor*, TInlineAllocator<4>> Candidates;
+	if (AActor* Inst = Proj->GetInstigator())
+	{
+		Candidates.AddUnique(Inst);
+	}
+	if (AActor* OwnerActor = Proj->GetOwner())
+	{
+		Candidates.AddUnique(OwnerActor);
+	}
+
+	for (AActor* Cand : Candidates)
+	{
+		AActor* Cur = Cand;
+		for (int32 Depth = 0; Depth < 3 && Cur; ++Depth)
+		{
+			if (APlayerController* APC = Cast<APlayerController>(Cur))
+			{
+				const int32 Slot = FindSlot(APC);
+				if (Slot >= 0)
+				{
+					return Slot;
+				}
+			}
+			if (APawn* Pawn = Cast<APawn>(Cur))
+			{
+				if (APlayerController* APC = Cast<APlayerController>(Pawn->GetController()))
+				{
+					const int32 Slot = FindSlot(APC);
+					if (Slot >= 0)
+					{
+						return Slot;
+					}
+				}
+			}
+			Cur = Cur->GetOwner();
+		}
+	}
+
+	// Fallback: the shooter's VR pawn is at the muzzle, so the nearest player pawn is reliable.
+	int32 BestSlot = -1;
+	float BestDist = 900.0f;
+	for (int32 Slot = 0; Slot < 2; ++Slot)
+	{
+		APlayerController* PC = GetSlotPC(Slot);
+		APawn* P = PC ? PC->GetPawn() : nullptr;
+		if (P)
+		{
+			const float D = FVector::Dist(P->GetActorLocation(), SpawnLoc);
+			if (D < BestDist)
+			{
+				BestDist = D;
+				BestSlot = Slot;
+			}
+		}
+	}
+	return BestSlot;
+}
+
+void AEllicArenaGameMode::AwardScore(int32 ScorerSlot, int32 Points)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS || Points <= 0 || (ScorerSlot != 0 && ScorerSlot != 1))
+	{
+		return;
+	}
+	if (ScorerSlot == 0)
+	{
+		GS->Score0 += Points;
+	}
+	else
+	{
+		GS->Score1 += Points;
+	}
+	GS->PopupSerial++;
+	GS->PopupSlot = ScorerSlot;
+	GS->PopupPoints = Points;
+	GS->ForceNetUpdate();
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: slot %d scored +%d -> %d:%d"), ScorerSlot, Points, GS->Score0, GS->Score1);
+}
+
+void AEllicArenaGameMode::KillWanderer(AEllicWanderer* Wanderer, int32 ScorerSlot, const FVector& HitPoint)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS || !IsValid(Wanderer) || !Wanderer->IsAliveActive())
+	{
+		return;
+	}
+	const EEllicWandererKind Kind = Wanderer->GetKind();
+	const EEllicSide OwnerSide = Wanderer->GetOwnerSide();
+	const EEllicSide ShooterSide = GetSideOfSlot(ScorerSlot);
+	if (OwnerSide != EEllicSide::None && OwnerSide == ShooterSide)
+	{
+		return; // own mob is immune
+	}
+	const int32 Points = (Kind == EEllicWandererKind::Creeper) ? EllicArenaConst::CreeperPoints : EllicArenaConst::MobPoints;
+	const FVector Loc = Wanderer->GetHitCenter();
+	const FLinearColor Color = (Kind == EEllicWandererKind::Creeper)
+		? FLinearColor(0.15f, 0.95f, 0.35f, 1.0f)
+		: EllicArena::SideColor(OwnerSide);
+	Wanderer->ServerKill(ScorerSlot);
+	AwardScore(ScorerSlot, Points);
+	GS->MulticastBurst(Loc, Color, static_cast<uint8>(EEllicFxStyle::Firework));
+}
+
+void AEllicArenaGameMode::KillGift(AEllicGift* Gift, const FVector& HitPoint)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS || !IsValid(Gift))
+	{
+		return;
+	}
+	const FVector Loc = Gift->GetActorLocation();
+	const FLinearColor Color = Gift->GetGiftColor();
+	Gifts.Remove(Gift);
+	GS->MulticastBurst(Loc, Color, static_cast<uint8>(EEllicFxStyle::Tinsel));
+	Gift->Destroy();
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: gift destroyed, gifts left=%d"), Gifts.Num());
+}
+
+void AEllicArenaGameMode::UpdateProjectiles(float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!World || !GS)
+	{
+		return;
+	}
+
+	TSet<AActor*> Current;
+	for (TActorIterator<AActor> It(World); It; ++It)
+	{
+		AActor* A = *It;
+		if (IsValid(A) && A->GetClass()->GetName().Equals(TEXT("Projectile_C")))
+		{
+			Current.Add(A);
+		}
+	}
+
+	// Remove stale tracks.
+	for (auto It = Projectiles.CreateIterator(); It; ++It)
+	{
+		AActor* A = It.Key().Get();
+		if (!IsValid(A) || !Current.Contains(A))
+		{
+			It.RemoveCurrent();
+		}
+	}
+
+	if (GS->Phase != EEllicArenaPhase::Playing)
+	{
+		for (AActor* A : Current)
+		{
+			if (IsValid(A))
+			{
+				A->Destroy();
+			}
+		}
+		Projectiles.Reset();
+		return;
+	}
+
+	// Register new projectiles.
+	for (AActor* A : Current)
+	{
+		if (!IsValid(A) || Projectiles.Contains(A))
+		{
+			continue;
+		}
+		FProjectileTrack Track;
+		Track.Actor = A;
+		Track.Start = A->GetActorLocation();
+		Track.Prev = Track.Start;
+		Track.Travel = 0.0f;
+		Track.Age = 0.0f;
+		Track.ShooterSlot = ResolveShooterSlot(A, Track.Start);
+		if (Track.ShooterSlot < 0)
+		{
+			if (!bLoggedUnresolvedOwner)
+			{
+				bLoggedUnresolvedOwner = true;
+				UE_LOG(LogTemp, Warning, TEXT("EllicArena: could not resolve projectile shooter (Owner=%s, Instigator=%s); projectile ignored"),
+					A->GetOwner() ? *A->GetOwner()->GetName() : TEXT("None"),
+					A->GetInstigator() ? *A->GetInstigator()->GetName() : TEXT("None"));
+			}
+			A->Destroy();
+			continue;
+		}
+		Projectiles.Add(A, Track);
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: projectile registered slot=%d owner=%s instigator=%s start=(%.0f,%.0f,%.0f)"),
+			Track.ShooterSlot,
+			A->GetOwner() ? *A->GetOwner()->GetName() : TEXT("None"),
+			A->GetInstigator() ? *A->GetInstigator()->GetName() : TEXT("None"),
+			Track.Start.X, Track.Start.Y, Track.Start.Z);
+	}
+
+	TArray<TWeakObjectPtr<AActor>> Keys;
+	Projectiles.GetKeys(Keys);
+
+	for (const TWeakObjectPtr<AActor>& Key : Keys)
+	{
+		FProjectileTrack* Track = Projectiles.Find(Key);
+		if (!Track)
+		{
+			continue;
+		}
+		AActor* A = Key.Get();
+		if (!IsValid(A))
+		{
+			Projectiles.Remove(Key);
+			continue;
+		}
+		const int32 ShooterSlot = Track->ShooterSlot;
+		const EEllicSide ShooterSide = GetSideOfSlot(ShooterSlot);
+		const FVector Prev = Track->Prev;
+		const FVector Now = A->GetActorLocation();
+		const FVector Seg = Now - Prev;
+		const float SegLen = Seg.Size();
+
+		AEllicWanderer* TargetW = nullptr;
+		AEllicGift* TargetG = nullptr;
+		float BestT = 2.0f;
+		float WorldT = 2.0f;
+
+		for (AEllicWanderer* W : Wanderers)
+		{
+			if (!IsValid(W) || !W->IsAliveActive())
+			{
+				continue;
+			}
+			const EEllicSide OwnerSide = W->GetOwnerSide();
+			if (OwnerSide != EEllicSide::None && OwnerSide == ShooterSide)
+			{
+				continue; // own mob cannot be destroyed by its owner
+			}
+			bool bHit = false;
+			float T = 0.0f;
+			EllicArenaStyle::SegmentSphere(Prev, Now, W->GetHitCenter(), W->GetHitRadius(), bHit, T);
+			if (bHit && T < BestT)
+			{
+				BestT = T;
+				TargetW = W;
+				TargetG = nullptr;
+			}
+		}
+
+		for (int32 gi = Gifts.Num() - 1; gi >= 0; --gi)
+		{
+			AEllicGift* G = Gifts[gi];
+			if (!IsValid(G))
+			{
+				continue;
+			}
+			bool bHit = false;
+			float T = 0.0f;
+			EllicArenaStyle::SegmentSphere(Prev, Now, G->GetActorLocation(), G->GetHitRadius(), bHit, T);
+			if (bHit && T < BestT)
+			{
+				BestT = T;
+				TargetG = G;
+				TargetW = nullptr;
+			}
+		}
+
+		const bool bCrossedFloor = (Prev.Z > 0.0f && Now.Z <= 0.0f);
+		const bool bFarBelowFloor = (Now.Z < -80.0f);
+		if (bCrossedFloor)
+		{
+			WorldT = FMath::Clamp(Prev.Z / (Prev.Z - Now.Z), 0.0f, 1.0f);
+		}
+		else if (bFarBelowFloor)
+		{
+			WorldT = 0.0f;
+		}
+		if (WorldT < BestT)
+		{
+			TargetW = nullptr;
+			TargetG = nullptr;
+		}
+
+		const FLinearColor TracerColor = EllicArena::SideColor(ShooterSide);
+		if (TargetW || TargetG)
+		{
+			const FVector HitPoint = Prev + Seg * BestT;
+			GS->MulticastTracer(Track->Start, HitPoint, TracerColor);
+			if (TargetG)
+			{
+				KillGift(TargetG, HitPoint);
+			}
+			else if (TargetW)
+			{
+				KillWanderer(TargetW, ShooterSlot, HitPoint);
+			}
+			A->Destroy();
+			Projectiles.Remove(Key);
+			continue;
+		}
+
+		Track->Travel += SegLen;
+		Track->Age += DeltaSeconds;
+		const bool bTooFar = (Track->Travel >= EllicArenaConst::ProjectileMaxDistance);
+		const bool bTooOld = (Track->Age >= EllicArenaConst::ProjectileMaxLifetime);
+		if (bCrossedFloor || bFarBelowFloor || bTooFar || bTooOld)
+		{
+			FVector EndPoint = Now;
+			if ((bCrossedFloor || bFarBelowFloor) && WorldT <= 1.0f)
+			{
+				EndPoint = Prev + Seg * WorldT;
+			}
+			GS->MulticastTracer(Track->Start, EndPoint, TracerColor);
+			A->Destroy();
+			Projectiles.Remove(Key);
+			continue;
+		}
+		Track->Prev = Now;
+	}
+}
+
+void AEllicArenaGameMode::DebugSpawnTestShot(APlayerController* PC)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	UWorld* World = GetWorld();
+	if (!GS || !World || GS->Phase != EEllicArenaPhase::Playing || !PC)
+	{
+		return;
+	}
+	const int32 Slot = FindSlot(PC);
+	if (Slot < 0)
+	{
+		return;
+	}
+	APawn* P = PC->GetPawn();
+	const FVector Start = (P ? P->GetActorLocation() : GS->GetSpawnLocation(Slot)) + FVector(0.0f, 0.0f, 110.0f);
+	const EEllicSide ShooterSide = GetSideOfSlot(Slot);
+
+	AActor* BestTarget = nullptr;
+	FVector BestLoc = FVector::ZeroVector;
+	float BestDist = TNumericLimits<float>::Max();
+	for (AEllicWanderer* W : Wanderers)
+	{
+		if (!IsValid(W) || !W->IsAliveActive())
+		{
+			continue;
+		}
+		const EEllicSide OwnerSide = W->GetOwnerSide();
+		if (OwnerSide != EEllicSide::None && OwnerSide == ShooterSide)
+		{
+			continue;
+		}
+		const FVector Loc = W->GetHitCenter();
+		const float D = FVector::Dist(Loc, Start);
+		if (D < BestDist)
+		{
+			BestDist = D;
+			BestTarget = W;
+			BestLoc = Loc;
+		}
+	}
+	if (!BestTarget)
+	{
+		for (AEllicGift* G : Gifts)
+		{
+			if (!IsValid(G))
+			{
+				continue;
+			}
+			const FVector Loc = G->GetActorLocation();
+			const float D = FVector::Dist(Loc, Start);
+			if (D < BestDist)
+			{
+				BestDist = D;
+				BestTarget = G;
+				BestLoc = Loc;
+			}
+		}
+	}
+	if (!BestTarget)
+	{
+		return;
+	}
+
+	const FVector Dir = (BestLoc - Start).GetSafeNormal();
+	const FVector SpawnLoc = Start + Dir * 160.0f;
+	UClass* ProjClass = LoadClass<AActor>(nullptr, TEXT("/Game/VRTemplate/Blueprints/Projectile.Projectile_C"));
+	if (!ProjClass)
+	{
+		return;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.Owner = P ? static_cast<AActor*>(P) : static_cast<AActor*>(PC);
+	Params.Instigator = P;
+	AActor* Proj = World->SpawnActor<AActor>(ProjClass, SpawnLoc, Dir.Rotation(), Params);
+	if (Proj)
+	{
+		if (P)
+		{
+			Proj->SetOwner(P);
+		}
+		Proj->SetInstigator(P);
+		if (UProjectileMovementComponent* Move = Proj->FindComponentByClass<UProjectileMovementComponent>())
+		{
+			Move->InitialSpeed = 3200.0f;
+			Move->MaxSpeed = 3200.0f;
+			Move->Velocity = Dir * 3200.0f;
+			Move->UpdateComponentVelocity();
+			Move->Activate(true);
+		}
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: test shot from slot %d towards %s (dist %.0f)"), Slot, *BestTarget->GetClass()->GetName(), BestDist);
+	}
+}
+
+void AEllicArenaGameMode::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	if (GS->Phase == EEllicArenaPhase::Playing)
+	{
+		GS->RemainingTime = FMath::Max(0.0f, GS->RemainingTime - DeltaSeconds);
+		if (GS->RemainingTime <= 0.0f)
+		{
+			FinishMatch();
+		}
+	}
+	UpdateProjectiles(DeltaSeconds);
+}

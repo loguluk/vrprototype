@@ -15,13 +15,15 @@ public class vrPrototype : ModuleRules
             "InputCore",
             "UMG",           // Добавлено для поддержки UUserWidget
             "BleUtilities",
-            "AndroidPermission"
+            "AndroidPermission",
+            "OnlineSubsystem"
 		});
 
         // Включаем модули Slate для кастомной отрисовки графиков и работы с примитивами
         PrivateDependencyModuleNames.AddRange(new string[] {
             "Slate",
-            "SlateCore"
+            "SlateCore",
+            "PICOXRHMD"
         });
 
         // Uncomment if you are using online features

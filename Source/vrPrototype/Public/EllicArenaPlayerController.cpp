@@ -1,0 +1,854 @@
+#include "EllicArenaPlayerController.h"
+#include "EllicArenaGameState.h"
+#include "EllicArenaGameMode.h"
+#include "EllicArenaWidgets.h"
+#include "EllicArenaActors.h"
+#include "EllicArenaStyle.h"
+#include "Components/WidgetComponent.h"
+#include "Components/WidgetInteractionComponent.h"
+#include "Components/StaticMeshComponent.h"
+#include "Camera/CameraComponent.h"
+#include "GameFramework/Pawn.h"
+#include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
+#include "Materials/MaterialInstanceDynamic.h"
+#include "Net/UnrealNetwork.h"
+#include "UObject/UnrealType.h"
+
+#if PLATFORM_ANDROID
+#include "PXR_HMDFunctionLibrary.h"
+#endif
+
+AEllicArenaPlayerController::AEllicArenaPlayerController()
+{
+	PrimaryActorTick.bCanEverTick = true;
+	bShowMouseCursor = false;
+	bReplicates = true;
+}
+
+void AEllicArenaPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AEllicArenaPlayerController, ArenaSlot);
+}
+
+bool AEllicArenaPlayerController::IsServerHostController() const
+{
+	return GetNetMode() != NM_Client && GetNetConnection() == nullptr;
+}
+
+void AEllicArenaPlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (IsLocalController() && !IsServerHostController())
+	{
+		FParse::Value(FCommandLine::Get(), TEXT("EllicAutoSide="), AutoSide);
+		bAutoRealShoot = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoRealShoot"));
+		double CX = 0.0, CY = 0.0;
+		if (FParse::Value(FCommandLine::Get(), TEXT("EllicAutoCenterX="), CX) && FParse::Value(FCommandLine::Get(), TEXT("EllicAutoCenterY="), CY))
+		{
+			bAutoCenterSet = true;
+			AutoCenterX = static_cast<float>(CX);
+			AutoCenterY = static_cast<float>(CY);
+		}
+		if (!AutoSide.IsEmpty())
+		{
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: auto-test client side=%s center=(%d,%.0f,%.0f)"), *AutoSide, bAutoCenterSet ? 1 : 0, AutoCenterX, AutoCenterY);
+		}
+	}
+}
+
+USceneComponent* AEllicArenaPlayerController::FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const
+{
+	if (!InPawn)
+	{
+		return nullptr;
+	}
+	const FString Needle(NamePart);
+	for (UActorComponent* Comp : InPawn->GetComponents())
+	{
+		USceneComponent* Scene = Cast<USceneComponent>(Comp);
+		if (Scene && Scene->GetName().Contains(Needle))
+		{
+			return Scene;
+		}
+	}
+	return nullptr;
+}
+
+bool AEllicArenaPlayerController::IsAnyTriggerDown(const TArray<FKey>& Keys) const
+{
+	for (const FKey& Key : Keys)
+	{
+		if (IsInputKeyDown(Key))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+int32 AEllicArenaPlayerController::ReadLocalAmmo(const APawn* InPawn) const
+{
+	if (!InPawn)
+	{
+		return 0;
+	}
+	if (FIntProperty* Prop = FindFProperty<FIntProperty>(InPawn->GetClass(), FName(TEXT("AMMO"))))
+	{
+		return Prop->GetPropertyValue_InContainer(InPawn);
+	}
+	return 0;
+}
+
+void AEllicArenaPlayerController::SetLocalAmmo(APawn* InPawn, int32 NewAmmo) const
+{
+	if (!InPawn)
+	{
+		return;
+	}
+	if (FIntProperty* Prop = FindFProperty<FIntProperty>(InPawn->GetClass(), FName(TEXT("AMMO"))))
+	{
+		Prop->SetPropertyValue_InContainer(InPawn, NewAmmo);
+	}
+}
+
+void AEllicArenaPlayerController::DisableOldVrUi(APawn* InPawn)
+{
+	if (bOldUiDisabled || !InPawn)
+	{
+		return;
+	}
+	bOldUiDisabled = true;
+	for (UActorComponent* Comp : InPawn->GetComponents())
+	{
+		if (UWidgetInteractionComponent* OldInteraction = Cast<UWidgetInteractionComponent>(Comp))
+		{
+			OldInteraction->Deactivate();
+		}
+		if (UWidgetComponent* OldWidget = Cast<UWidgetComponent>(Comp))
+		{
+			OldWidget->SetVisibility(false, true);
+			OldWidget->SetHiddenInGame(true);
+			OldWidget->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			OldWidget->Deactivate();
+		}
+	}
+}
+
+void AEllicArenaPlayerController::EnsureLocalUi()
+{
+	if (bLocalUiInitialized)
+	{
+		return;
+	}
+	APawn* P = GetPawn();
+	if (!P)
+	{
+		return;
+	}
+
+	USceneComponent* CameraComp = FindPawnComponent(P, TEXT("Camera"));
+	if (!CameraComp)
+	{
+		CameraComp = Cast<USceneComponent>(P->GetRootComponent());
+	}
+	if (!CameraComp)
+	{
+		return;
+	}
+
+	DisableOldVrUi(P);
+
+	HudWidget = CreateWidget<UEllicArenaHudWidget>(this, UEllicArenaHudWidget::StaticClass());
+	MenuWidget = CreateWidget<UEllicArenaMenuWidget>(this, UEllicArenaMenuWidget::StaticClass());
+
+	if (HudWidget)
+	{
+		HudWidgetComp = NewObject<UWidgetComponent>(P, TEXT("EllicHudComp"));
+		HudWidgetComp->SetupAttachment(CameraComp);
+		HudWidgetComp->RegisterComponent();
+		HudWidgetComp->SetWidgetSpace(EWidgetSpace::World);
+		HudWidgetComp->SetDrawSize(FVector2D(900.0f, 160.0f));
+		HudWidgetComp->SetBlendMode(EWidgetBlendMode::Transparent);
+		HudWidgetComp->SetBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+		HudWidgetComp->SetTwoSided(true);
+		HudWidgetComp->SetRelativeLocationAndRotation(FVector(150.0f, 0.0f, -27.0f), FRotator(0.0f, 180.0f, 0.0f));
+		HudWidgetComp->SetRelativeScale3D(FVector(0.15f));
+		HudWidgetComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		HudWidgetComp->SetCastShadow(false);
+		HudWidgetComp->SetWidget(HudWidget);
+		HudWidgetComp->SetVisibility(true, true);
+	}
+
+	if (MenuWidget)
+	{
+		MenuWidgetComp = NewObject<UWidgetComponent>(P, TEXT("EllicMenuComp"));
+		MenuWidgetComp->SetupAttachment(CameraComp);
+		MenuWidgetComp->RegisterComponent();
+		MenuWidgetComp->SetWidgetSpace(EWidgetSpace::World);
+		MenuWidgetComp->SetDrawSize(FVector2D(900.0f, 640.0f));
+		MenuWidgetComp->SetBlendMode(EWidgetBlendMode::Transparent);
+		MenuWidgetComp->SetBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+		MenuWidgetComp->SetTwoSided(true);
+		MenuWidgetComp->SetRelativeLocationAndRotation(FVector(170.0f, 0.0f, -6.0f), FRotator(0.0f, 180.0f, 0.0f));
+		MenuWidgetComp->SetRelativeScale3D(FVector(0.17f));
+		MenuWidgetComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		MenuWidgetComp->SetCollisionObjectType(ECC_WorldDynamic);
+		MenuWidgetComp->SetCollisionResponseToAllChannels(ECR_Ignore);
+		MenuWidgetComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+		MenuWidgetComp->SetCastShadow(false);
+		MenuWidgetComp->SetWidget(MenuWidget);
+		MenuWidgetComp->SetVisibility(false, true);
+	}
+
+	USceneComponent* RightAim = FindPawnComponent(P, TEXT("MotionControllerRightAim"));
+	if (!RightAim)
+	{
+		RightAim = CameraComp;
+	}
+	USceneComponent* LeftAim = FindPawnComponent(P, TEXT("MotionControllerLeftAim"));
+	if (!LeftAim)
+	{
+		LeftAim = CameraComp;
+	}
+
+	InteractionComp = NewObject<UWidgetInteractionComponent>(P, TEXT("EllicUiInteraction"));
+	InteractionComp->SetupAttachment(RightAim);
+	InteractionComp->RegisterComponent();
+	InteractionComp->InteractionSource = EWidgetInteractionSource::World;
+	InteractionComp->InteractionDistance = 520.0f;
+	InteractionComp->TraceChannel = ECC_Visibility;
+	InteractionComp->bEnableHitTesting = true;
+	InteractionComp->bShowDebug = false;
+	InteractionComp->PointerIndex = 0;
+
+	RayMatGood = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.82f, 0.22f, 1.0f));
+	RayMatBad = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.12f, 0.10f, 1.0f));
+
+	auto MakeRay = [this, P](const TCHAR* Name, USceneComponent* Parent) -> UStaticMeshComponent*
+	{
+		UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(P, Name);
+		C->SetupAttachment(Parent);
+		C->SetStaticMesh(EllicArenaStyle::CubeMesh());
+		C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		C->SetGenerateOverlapEvents(false);
+		C->SetCastShadow(false);
+		C->RegisterComponent();
+		C->SetVisibility(false);
+		return C;
+	};
+	RightRayMesh = MakeRay(TEXT("EllicRightRay"), RightAim);
+	LeftRayMesh = MakeRay(TEXT("EllicLeftRay"), LeftAim);
+	if (RightRayMesh && RayMatGood)
+	{
+		RightRayMesh->SetMaterial(0, RayMatGood);
+	}
+	if (LeftRayMesh && RayMatGood)
+	{
+		LeftRayMesh->SetMaterial(0, RayMatGood);
+	}
+
+	// Lobby: do not let the old VR pawn fire or teleport until the match is running.
+	P->DisableInput(this);
+	bPawnInputInitialized = true;
+	bPawnInputEnabled = false;
+
+	bLocalUiInitialized = true;
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: local UI created on client slot=%d pawn=%s camera=%s hud=%d menu=%d interaction=%d"),
+		ArenaSlot, *P->GetClass()->GetName(), *CameraComp->GetName(), HudWidgetComp ? 1 : 0, MenuWidgetComp ? 1 : 0, InteractionComp ? 1 : 0);
+}
+
+void AEllicArenaPlayerController::UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness)
+{
+	if (!Ray)
+	{
+		return;
+	}
+	const FVector Delta = End - Start;
+	const float Len = Delta.Size();
+	if (Len < 2.0f)
+	{
+		Ray->SetVisibility(false);
+		return;
+	}
+	Ray->SetWorldLocationAndRotation(Start + Delta * 0.5f, Delta.Rotation());
+	Ray->SetWorldScale3D(FVector(Len / 100.0f, Thickness / 100.0f, Thickness / 100.0f));
+	Ray->SetVisibility(true);
+}
+
+void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGameState* GS, float DeltaSeconds)
+{
+	if (!P || !GS)
+	{
+		return;
+	}
+
+	const bool bPlaying = (GS->Phase == EEllicArenaPhase::Playing);
+	if (!bPawnInputInitialized)
+	{
+		P->DisableInput(this);
+		bPawnInputInitialized = true;
+		bPawnInputEnabled = false;
+	}
+	if (bPlaying != bPawnInputEnabled)
+	{
+		if (bPlaying)
+		{
+			P->EnableInput(this);
+		}
+		else
+		{
+			P->DisableInput(this);
+		}
+		bPawnInputEnabled = bPlaying;
+	}
+
+	// Ammo magazine handling (legacy AMMO variable starts at 0 and has no built-in reload).
+	const int32 MagazineSize = 10;
+	if (bPlaying && !bWasPlayingForAmmo)
+	{
+		SetLocalAmmo(P, MagazineSize);
+		AutoReloadTimer = 0.0f;
+	}
+	bWasPlayingForAmmo = bPlaying;
+	if (bPlaying)
+	{
+		if (ReadLocalAmmo(P) <= 0)
+		{
+			AutoReloadTimer += DeltaSeconds;
+			if (AutoReloadTimer >= 1.2f)
+			{
+				SetLocalAmmo(P, MagazineSize);
+				AutoReloadTimer = 0.0f;
+			}
+		}
+		else
+		{
+			AutoReloadTimer = 0.0f;
+		}
+	}
+
+	const bool bMenuVisible = (GS->Phase != EEllicArenaPhase::Playing);
+
+	if (HudWidget)
+	{
+		HudWidget->Refresh(this, GS, DeltaSeconds);
+	}
+	if (HudWidgetComp)
+	{
+		// The HUD bar is only shown during the running match; lobby/result use the context menu panel.
+		HudWidgetComp->SetVisibility(bPlaying, true);
+	}
+
+	if (MenuWidgetComp)
+	{
+		if (bMenuVisible != bMenuVisibleLast)
+		{
+			MenuWidgetComp->SetVisibility(bMenuVisible, true);
+			MenuWidgetComp->SetCollisionEnabled(bMenuVisible ? ECollisionEnabled::QueryOnly : ECollisionEnabled::NoCollision);
+			if (bMenuVisible)
+			{
+				MenuWidgetComp->SetCollisionResponseToChannel(ECC_Visibility, ECR_Block);
+			}
+			bMenuVisibleLast = bMenuVisible;
+		}
+	}
+	if (MenuWidget && bMenuVisible)
+	{
+		MenuWidget->Refresh(this, GS);
+	}
+
+	if (InteractionComp)
+	{
+		if (bMenuVisible && !bInteractionActive)
+		{
+			InteractionComp->Activate(true);
+			bInteractionActive = true;
+		}
+		else if (!bMenuVisible && bInteractionActive)
+		{
+			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
+			InteractionComp->Deactivate();
+			bInteractionActive = false;
+		}
+	}
+
+	static const TArray<FKey> RightTriggerKeys = {
+		FKey(FName(TEXT("PICOTouch_Right_Trigger_Click"))),
+		FKey(FName(TEXT("OculusTouch_Right_Trigger_Click"))),
+		FKey(FName(TEXT("Vive_Right_Trigger_Click"))),
+		FKey(FName(TEXT("ValveIndex_Right_Trigger_Click"))),
+		FKey(FName(TEXT("MixedReality_Right_Trigger_Click")))
+	};
+	const bool bRightDown = bMenuVisible && IsAnyTriggerDown(RightTriggerKeys);
+
+	if (bMenuVisible && bInteractionActive && InteractionComp)
+	{
+		if (bRightDown && !bPrevRightTrigger)
+		{
+			InteractionComp->PressPointerKey(EKeys::LeftMouseButton);
+		}
+		if (!bRightDown && bPrevRightTrigger)
+		{
+			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
+		}
+
+		const FVector Start = InteractionComp->GetComponentLocation();
+		const FVector Dir = InteractionComp->GetForwardVector();
+		float RayLen = 360.0f;
+		if (InteractionComp->GetHoveredWidgetComponent() == MenuWidgetComp)
+		{
+			const FHitResult& Hit = InteractionComp->GetLastHitResult();
+			if (Hit.bBlockingHit)
+			{
+				RayLen = FMath::Clamp(static_cast<float>((Hit.Location - Start).Size()), 10.0f, 500.0f);
+			}
+		}
+		UpdateRay(RightRayMesh, Start, Start + Dir * RayLen, 0.8f);
+	}
+	else
+	{
+		if (bPrevRightTrigger && InteractionComp)
+		{
+			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
+		}
+		if (RightRayMesh)
+		{
+			RightRayMesh->SetVisibility(false);
+		}
+	}
+	bPrevRightTrigger = bRightDown;
+
+	// ---- Left controller calibration (press, aim at the floor, release) ----
+	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
+	static const TArray<FKey> LeftTriggerKeys = {
+		FKey(FName(TEXT("PICOTouch_Left_Trigger_Click"))),
+		FKey(FName(TEXT("OculusTouch_Left_Trigger_Click"))),
+		FKey(FName(TEXT("Vive_Left_Trigger_Click"))),
+		FKey(FName(TEXT("ValveIndex_Left_Trigger_Click"))),
+		FKey(FName(TEXT("MixedReality_Left_Trigger_Click")))
+	};
+	const bool bLeftDown = bCanCalibrate && IsAnyTriggerDown(LeftTriggerKeys);
+
+	if (!bCanCalibrate)
+	{
+		bCalibrating = false;
+		bCalibValid = false;
+		if (LeftRayMesh)
+		{
+			LeftRayMesh->SetVisibility(false);
+		}
+		if (bPreviewShown && GS->LocalVisuals)
+		{
+			GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
+			bPreviewShown = false;
+		}
+	}
+	else
+	{
+		if (bLeftDown && !bCalibrating)
+		{
+			bCalibrating = true;
+			bCalibValid = false;
+		}
+
+		if (bCalibrating)
+		{
+			if (!bLeftDown)
+			{
+				// Trigger released: commit the last valid floor point.
+				if (bCalibValid)
+				{
+					RequestSetArenaCenter(CalibPoint);
+				}
+				bCalibrating = false;
+				bCalibValid = false;
+				if (LeftRayMesh)
+				{
+					LeftRayMesh->SetVisibility(false);
+				}
+				if (GS->LocalVisuals)
+				{
+					GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
+				}
+				bPreviewShown = false;
+			}
+			else
+			{
+				USceneComponent* LeftAim = FindPawnComponent(P, TEXT("MotionControllerLeftAim"));
+				if (!LeftAim)
+				{
+					LeftAim = FindPawnComponent(P, TEXT("Camera"));
+				}
+				if (LeftAim)
+				{
+					const FVector Origin = LeftAim->GetComponentLocation();
+					const FVector Dir = LeftAim->GetForwardVector();
+					bool bValid = false;
+					FVector HitPoint = FVector::ZeroVector;
+					FVector RayEnd = FVector::ZeroVector;
+					if (Dir.Z < -0.05f)
+					{
+						const float T = -Origin.Z / Dir.Z;
+						if (T > 20.0f)
+						{
+							FVector FloorPoint = Origin + Dir * T;
+							FloorPoint.Z = 0.0f;
+							const float CapT = FMath::Min(T, 4800.0f);
+							RayEnd = Origin + Dir * CapT;
+							if (T <= 4800.0f)
+							{
+								bValid = true;
+								HitPoint = FloorPoint;
+							}
+						}
+					}
+					if (!bValid && RayEnd.IsNearlyZero())
+					{
+						RayEnd = Origin + Dir * 420.0f;
+					}
+					bCalibValid = bValid;
+					if (bValid)
+					{
+						CalibPoint = HitPoint;
+						if (LeftRayMesh && RayMatGood)
+						{
+							LeftRayMesh->SetMaterial(0, RayMatGood);
+						}
+						UpdateRay(LeftRayMesh, Origin, HitPoint, 0.8f);
+					}
+					else
+					{
+						if (LeftRayMesh && RayMatBad)
+						{
+							LeftRayMesh->SetMaterial(0, RayMatBad);
+						}
+						UpdateRay(LeftRayMesh, Origin, RayEnd, 0.8f);
+					}
+					if (GS->LocalVisuals)
+					{
+						GS->LocalVisuals->SetCalibrationPreview(bValid, HitPoint, bValid);
+						bPreviewShown = bValid;
+					}
+				}
+			}
+		}
+		else
+		{
+			if (LeftRayMesh)
+			{
+				LeftRayMesh->SetVisibility(false);
+			}
+			if (bPreviewShown && GS->LocalVisuals)
+			{
+				GS->LocalVisuals->SetCalibrationPreview(false, FVector::ZeroVector, false);
+				bPreviewShown = false;
+			}
+		}
+	}
+
+#if PLATFORM_ANDROID
+	if (!bPassthroughRequested && GetNetMode() == NM_Client)
+	{
+		const int32 R = UPICOXRHMDFunctionLibrary::PXR_SetSeeThroughBackground(true);
+		if (R == 0)
+		{
+			bPassthroughRequested = true;
+		}
+	}
+#endif
+
+	// ---- Optional command-line auto-test driver (does nothing in normal play) ----
+	if (!AutoSide.IsEmpty() && ArenaSlot >= 0)
+	{
+		AutoThinkTimer -= DeltaSeconds;
+		if (GS->Phase == EEllicArenaPhase::SideSelect)
+		{
+			if (AutoThinkTimer <= 0.0f)
+			{
+				AutoThinkTimer = 0.8f;
+				if (bAutoCenterSet && !bAutoCenterSent)
+				{
+					bAutoCenterSent = true;
+					RequestSetArenaCenter(FVector(AutoCenterX, AutoCenterY, 0.0f));
+					UE_LOG(LogTemp, Log, TEXT("EllicArena: auto-test requesting arena center (%.0f, %.0f)"), AutoCenterX, AutoCenterY);
+				}
+				else if (!bAutoSelected)
+				{
+					bAutoSelected = true;
+					const EEllicSide Want = AutoSide.Equals(TEXT("Sharks"), ESearchCase::IgnoreCase) ? EEllicSide::Sharks : EEllicSide::Robots;
+					RequestSelectSide(Want);
+					UE_LOG(LogTemp, Log, TEXT("EllicArena: auto-test selecting side %s"), *AutoSide);
+				}
+			}
+		}
+		else if (GS->Phase == EEllicArenaPhase::Playing)
+		{
+			if (AutoThinkTimer <= 0.0f)
+			{
+				AutoThinkTimer = 1.1f;
+				if (bAutoRealShoot)
+				{
+					if (!bAutoAmmoInit)
+					{
+						bAutoAmmoInit = true;
+						EllicSetAmmo(10);
+					}
+					EllicCallShoot();
+					EllicLogState();
+				}
+				else
+				{
+					ServerEllicTestFire();
+				}
+			}
+		}
+		else if (GS->Phase == EEllicArenaPhase::Finished)
+		{
+			AutoFinishedTime += DeltaSeconds;
+			const bool bSharks = GS->GetSide(ArenaSlot) == EEllicSide::Sharks;
+			if (bSharks && !bAutoRestartSent && AutoFinishedTime > 2.0f)
+			{
+				bAutoRestartSent = true;
+				RequestRestartMatch();
+				UE_LOG(LogTemp, Log, TEXT("EllicArena: auto-test requesting restart"));
+			}
+		}
+		if (GS->Phase != EEllicArenaPhase::Finished)
+		{
+			AutoFinishedTime = 0.0f;
+		}
+	}
+}
+
+void AEllicArenaPlayerController::UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds)
+{
+	if (!ServerStatusWidget)
+	{
+		ServerStatusWidget = CreateWidget<UEllicServerStatusWidget>(this, UEllicServerStatusWidget::StaticClass());
+		if (ServerStatusWidget)
+		{
+			ServerStatusWidget->AddToViewport(100);
+			ServerStatusWidget->SetAnchorsInViewport(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
+			ServerStatusWidget->SetAlignmentInViewport(FVector2D(0.0f, 0.0f));
+			ServerStatusWidget->SetVisibility(ESlateVisibility::Visible);
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: server status widget created (netmode=%d, gs=%d)"), static_cast<int32>(GetNetMode()), GS ? 1 : 0);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("EllicArena: failed to create server status widget"));
+		}
+	}
+	if (ServerStatusWidget)
+	{
+		ServerStatusWidget->Refresh(GS, DeltaSeconds);
+	}
+	if (!bLoggedHostStatus)
+	{
+		bLoggedHostStatus = true;
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: host status tick active (local=%d, netmode=%d, netconn=%s)"), IsLocalController() ? 1 : 0, static_cast<int32>(GetNetMode()), GetNetConnection() ? TEXT("yes") : TEXT("no"));
+	}
+}
+
+void AEllicArenaPlayerController::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	AEllicArenaGameState* GS = GetWorld() ? GetWorld()->GetGameState<AEllicArenaGameState>() : nullptr;
+
+	if (IsServerHostController())
+	{
+		UpdateHostStatus(GS, DeltaSeconds);
+		return;
+	}
+
+	APawn* P = GetPawn();
+	if (!P)
+	{
+		return;
+	}
+	if (bHasPendingTeleport)
+	{
+		P->SetActorLocationAndRotation(PendingTeleportLocation, PendingTeleportRotation, false, nullptr, ETeleportType::TeleportPhysics);
+		bHasPendingTeleport = false;
+	}
+	if (!bLocalUiInitialized)
+	{
+		EnsureLocalUi();
+	}
+	if (bLocalUiInitialized)
+	{
+		UpdateLocalClientInput(P, GS, DeltaSeconds);
+	}
+}
+
+void AEllicArenaPlayerController::RequestSelectSide(EEllicSide Side)
+{
+	if (Side == EEllicSide::None)
+	{
+		return;
+	}
+	ServerSelectSide(Side);
+}
+
+void AEllicArenaPlayerController::RequestRestartMatch()
+{
+	ServerRestartMatch();
+}
+
+void AEllicArenaPlayerController::RequestSetArenaCenter(const FVector& Center)
+{
+	ServerSetArenaCenter(Center);
+}
+
+bool AEllicArenaPlayerController::ServerSelectSide_Validate(EEllicSide Side)
+{
+	return Side == EEllicSide::Sharks || Side == EEllicSide::Robots;
+}
+
+void AEllicArenaPlayerController::ServerSelectSide_Implementation(EEllicSide Side)
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->HandleSelectSide(this, Side);
+	}
+}
+
+bool AEllicArenaPlayerController::ServerRestartMatch_Validate()
+{
+	return true;
+}
+
+void AEllicArenaPlayerController::ServerRestartMatch_Implementation()
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->HandleRestartMatch(this);
+	}
+}
+
+bool AEllicArenaPlayerController::ServerSetArenaCenter_Validate(FVector Center)
+{
+	return FMath::IsFinite(Center.X) && FMath::IsFinite(Center.Y) && FMath::IsFinite(Center.Z);
+}
+
+void AEllicArenaPlayerController::ServerSetArenaCenter_Implementation(FVector Center)
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->HandleSetArenaCenter(this, Center);
+	}
+}
+
+void AEllicArenaPlayerController::ClientTeleportPawn_Implementation(FVector Location, FRotator Rotation)
+{
+	if (APawn* P = GetPawn())
+	{
+		P->SetActorLocationAndRotation(Location, Rotation, false, nullptr, ETeleportType::TeleportPhysics);
+	}
+	else
+	{
+		bHasPendingTeleport = true;
+		PendingTeleportLocation = Location;
+		PendingTeleportRotation = Rotation;
+	}
+}
+
+bool AEllicArenaPlayerController::ServerEllicTestFire_Validate()
+{
+	return true;
+}
+
+void AEllicArenaPlayerController::ServerEllicTestFire_Implementation()
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->DebugSpawnTestShot(this);
+	}
+}
+
+void AEllicArenaPlayerController::EllicSelectSharks()
+{
+	RequestSelectSide(EEllicSide::Sharks);
+}
+
+void AEllicArenaPlayerController::EllicSelectRobots()
+{
+	RequestSelectSide(EEllicSide::Robots);
+}
+
+void AEllicArenaPlayerController::EllicRestart()
+{
+	RequestRestartMatch();
+}
+
+void AEllicArenaPlayerController::EllicSetCenter(float X, float Y)
+{
+	RequestSetArenaCenter(FVector(X, Y, 0.0f));
+}
+
+void AEllicArenaPlayerController::EllicTestFire()
+{
+	ServerEllicTestFire();
+}
+
+void AEllicArenaPlayerController::EllicCallShoot()
+{
+	APawn* P = GetPawn();
+	if (!P)
+	{
+		return;
+	}
+	int32 Before = -1, After = -1;
+	if (FIntProperty* Prop = FindFProperty<FIntProperty>(P->GetClass(), FName(TEXT("AMMO"))))
+	{
+		Before = Prop->GetPropertyValue_InContainer(P);
+	}
+	if (UFunction* ShootFn = P->FindFunction(FName(TEXT("shoot"))))
+	{
+		P->ProcessEvent(ShootFn, nullptr);
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena debug: VRPawn has no function 'shoot'"));
+	}
+	if (FIntProperty* Prop = FindFProperty<FIntProperty>(P->GetClass(), FName(TEXT("AMMO"))))
+	{
+		After = Prop->GetPropertyValue_InContainer(P);
+	}
+	UE_LOG(LogTemp, Log, TEXT("EllicArena debug: called shoot on %s, AMMO %d -> %d"), *P->GetName(), Before, After);
+}
+
+void AEllicArenaPlayerController::EllicSetAmmo(int32 NewAmmo)
+{
+	if (APawn* P = GetPawn())
+	{
+		if (FIntProperty* Prop = FindFProperty<FIntProperty>(P->GetClass(), FName(TEXT("AMMO"))))
+		{
+			Prop->SetPropertyValue_InContainer(P, NewAmmo);
+			UE_LOG(LogTemp, Log, TEXT("EllicArena debug: set AMMO=%d on %s"), NewAmmo, *P->GetName());
+		}
+	}
+}
+
+void AEllicArenaPlayerController::EllicLogState()
+{
+	const AEllicArenaGameState* GS = GetWorld() ? GetWorld()->GetGameState<AEllicArenaGameState>() : nullptr;
+	int32 Ammo = -1;
+	if (APawn* P = GetPawn())
+	{
+		if (FIntProperty* Prop = FindFProperty<FIntProperty>(P->GetClass(), FName(TEXT("AMMO"))))
+		{
+			Ammo = Prop->GetPropertyValue_InContainer(P);
+		}
+	}
+	UE_LOG(LogTemp, Log, TEXT("EllicArena client state: slot=%d phase=%d center=(%.0f,%.0f) score=%d:%d timer=%.1f ammo=%d pawn=%s"),
+		ArenaSlot, GS ? static_cast<int32>(GS->Phase) : -1, GS ? GS->ArenaCenter.X : 0.0f, GS ? GS->ArenaCenter.Y : 0.0f,
+		GS ? GS->Score0 : 0, GS ? GS->Score1 : 0, GS ? GS->RemainingTime : 0.0f, Ammo, GetPawn() ? *GetPawn()->GetClass()->GetName() : TEXT("None"));
+}

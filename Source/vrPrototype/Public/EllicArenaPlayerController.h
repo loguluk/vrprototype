@@ -1,0 +1,141 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/PlayerController.h"
+#include "EllicArenaTypes.h"
+#include "EllicArenaPlayerController.generated.h"
+
+class UWidgetComponent;
+class UWidgetInteractionComponent;
+class UStaticMeshComponent;
+class UEllicArenaHudWidget;
+class UEllicArenaMenuWidget;
+class UEllicServerStatusWidget;
+class AEllicArenaGameState;
+class AEllicArenaPlayerController;
+
+UCLASS()
+class VRPROTOTYPE_API AEllicArenaPlayerController : public APlayerController
+{
+	GENERATED_BODY()
+
+public:
+	AEllicArenaPlayerController();
+
+	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
+	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
+	int32 ArenaSlot = -1;
+
+	void SetArenaSlot(int32 InSlot) { ArenaSlot = InSlot; }
+	int32 GetArenaSlot() const { return ArenaSlot; }
+
+	void RequestSelectSide(EEllicSide Side);
+	void RequestRestartMatch();
+	void RequestSetArenaCenter(const FVector& Center);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void ServerSelectSide(EEllicSide Side);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void ServerRestartMatch();
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void ServerSetArenaCenter(FVector Center);
+
+	UFUNCTION(Client, Reliable)
+	void ClientTeleportPawn(FVector Location, FRotator Rotation);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void ServerEllicTestFire();
+
+	UFUNCTION(Exec) void EllicSelectSharks();
+	UFUNCTION(Exec) void EllicSelectRobots();
+	UFUNCTION(Exec) void EllicRestart();
+	UFUNCTION(Exec) void EllicSetCenter(float X, float Y);
+	UFUNCTION(Exec) void EllicTestFire();
+	UFUNCTION(Exec) void EllicCallShoot();
+	UFUNCTION(Exec) void EllicSetAmmo(int32 NewAmmo);
+	UFUNCTION(Exec) void EllicLogState();
+
+	bool IsServerHostController() const;
+
+private:
+	void EnsureLocalUi();
+	void DisableOldVrUi(APawn* InPawn);
+	void UpdateLocalClientInput(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);
+	void UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds);
+	void UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness);
+	USceneComponent* FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const;
+	bool IsAnyTriggerDown(const TArray<FKey>& Keys) const;
+	int32 ReadLocalAmmo(const APawn* InPawn) const;
+	void SetLocalAmmo(APawn* InPawn, int32 NewAmmo) const;
+
+	UPROPERTY()
+	TObjectPtr<UWidgetComponent> HudWidgetComp;
+
+	UPROPERTY()
+	TObjectPtr<UWidgetComponent> MenuWidgetComp;
+
+	UPROPERTY()
+	TObjectPtr<UEllicArenaHudWidget> HudWidget;
+
+	UPROPERTY()
+	TObjectPtr<UEllicArenaMenuWidget> MenuWidget;
+
+	UPROPERTY()
+	TObjectPtr<UWidgetInteractionComponent> InteractionComp;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> RightRayMesh;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> LeftRayMesh;
+
+	UPROPERTY()
+	TObjectPtr<UEllicServerStatusWidget> ServerStatusWidget;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> RayMatGood;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> RayMatBad;
+
+	bool bLocalUiInitialized = false;
+	bool bOldUiDisabled = false;
+	bool bLoggedHostStatus = false;
+	bool bPawnInputInitialized = false;
+	bool bPawnInputEnabled = false;
+	bool bMenuVisibleLast = false;
+	bool bInteractionActive = false;
+	bool bPrevRightTrigger = false;
+	bool bCalibrating = false;
+	bool bCalibValid = false;
+	bool bPreviewShown = false;
+	FVector CalibPoint = FVector::ZeroVector;
+	bool bPassthroughRequested = false;
+	bool bHasPendingTeleport = false;
+	FVector PendingTeleportLocation = FVector::ZeroVector;
+	FRotator PendingTeleportRotation = FRotator::ZeroRotator;
+
+	// The legacy VRPawn AMMO variable starts at 0 and has no reload, so the arena drives its magazine:
+	// 10 rounds (matching the old default floaat=10), automatic refill 1.2 s after the magazine is empty.
+	bool bWasPlayingForAmmo = false;
+	float AutoReloadTimer = 0.0f;
+	float MatchReadyTime = 0.0f;
+
+	// Optional command-line test driver (inactive unless -EllicAutoSide=Sharks|Robots is passed).
+	FString AutoSide;
+	bool bAutoRealShoot = false;
+	bool bAutoAmmoInit = false;
+	bool bAutoCenterSet = false;
+	bool bAutoCenterSent = false;
+	float AutoCenterX = 0.0f;
+	float AutoCenterY = 0.0f;
+	bool bAutoSelected = false;
+	bool bAutoRestartSent = false;
+	float AutoThinkTimer = 0.0f;
+	float AutoFinishedTime = 0.0f;
+};
