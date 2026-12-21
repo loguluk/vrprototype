@@ -120,15 +120,21 @@ private:
 	FVector PendingTeleportLocation = FVector::ZeroVector;
 	FRotator PendingTeleportRotation = FRotator::ZeroRotator;
 
-	// The legacy VRPawn AMMO variable starts at 0 and has no reload, so the arena drives its magazine:
-	// 10 rounds (matching the old default floaat=10), automatic refill 1.2 s after the magazine is empty.
+	// Movement-based ammo: every ~3 m travelled on the arena adds +1 round (max 10).
+	// Standing still grants nothing. The legacy VRPawn AMMO variable is used for actual shooting/HUD.
 	bool bWasPlayingForAmmo = false;
-	float AutoReloadTimer = 0.0f;
-	float MatchReadyTime = 0.0f;
+	bool bMoveAmmoInit = false;
+	FVector MoveAmmoLastPoint = FVector::ZeroVector;
+	float MoveAmmoAccum = 0.0f;
 
 	// Optional command-line test driver (inactive unless -EllicAutoSide=Sharks|Robots is passed).
 	FString AutoSide;
 	bool bAutoRealShoot = false;
+	bool bAutoWalkTest = false;
+	bool bAutoWalkInit = false;
+	FVector AutoWalkBase = FVector::ZeroVector;
+	float AutoWalkPhase = 0.0f;
+	float AutoWalkLogTimer = 0.0f;
 	bool bAutoAmmoInit = false;
 	bool bAutoCenterSet = false;
 	bool bAutoCenterSent = false;

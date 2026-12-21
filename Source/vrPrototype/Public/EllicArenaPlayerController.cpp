@@ -45,6 +45,7 @@ void AEllicArenaPlayerController::BeginPlay()
 	{
 		FParse::Value(FCommandLine::Get(), TEXT("EllicAutoSide="), AutoSide);
 		bAutoRealShoot = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoRealShoot"));
+		bAutoWalkTest = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoWalkTest"));
 		double CX = 0.0, CY = 0.0;
 		if (FParse::Value(FCommandLine::Get(), TEXT("EllicAutoCenterX="), CX) && FParse::Value(FCommandLine::Get(), TEXT("EllicAutoCenterY="), CY))
 		{
@@ -305,28 +306,88 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		bPawnInputEnabled = bPlaying;
 	}
 
-	// Ammo magazine handling (legacy AMMO variable starts at 0 and has no built-in reload).
-	const int32 MagazineSize = 10;
+	// Movement-based ammo: every ~3 m of actual path travelled adds +1 round, max 10.
+	// Standing still gives nothing: tiny headset jitter (< 8 cm between committed points) is ignored.
+	// Movement is measured from the headset (camera) position on the floor plane, so both physical
+	// room-scale walking and teleport locomotion count, including walking back and forth in a room.
+	// While the magazine is full accumulated distance is reset so surplus walking is not banked.
+	constexpr int32 MaxAmmo = 10;
+	constexpr float AmmoDistanceStep = 300.0f;
+	constexpr float MoveCommitStep = 8.0f;
+
+	auto GetTrackedFloorPosition = [this, P]() -> FVector
+	{
+		FVector Pos = P->GetActorLocation();
+		if (USceneComponent* Cam = FindPawnComponent(P, TEXT("Camera")))
+		{
+			Pos = Cam->GetComponentLocation();
+		}
+		Pos.Z = 0.0f;
+		return Pos;
+	};
+
 	if (bPlaying && !bWasPlayingForAmmo)
 	{
-		SetLocalAmmo(P, MagazineSize);
-		AutoReloadTimer = 0.0f;
+		// Each match starts without rounds; the first bullets are earned by walking.
+		SetLocalAmmo(P, 0);
+		MoveAmmoLastPoint = GetTrackedFloorPosition();
+		MoveAmmoAccum = 0.0f;
+		bMoveAmmoInit = true;
 	}
 	bWasPlayingForAmmo = bPlaying;
-	if (bPlaying)
+
+	if (bPlaying && bMoveAmmoInit)
 	{
-		if (ReadLocalAmmo(P) <= 0)
+		const FVector Pos = GetTrackedFloorPosition();
+		const float Dist = FVector::Dist2D(Pos, MoveAmmoLastPoint);
+		int32 Ammo = ReadLocalAmmo(P);
+		if (Ammo >= MaxAmmo)
 		{
-			AutoReloadTimer += DeltaSeconds;
-			if (AutoReloadTimer >= 1.2f)
+			// Full magazine: do not bank distance for later, just follow the player.
+			MoveAmmoAccum = 0.0f;
+			MoveAmmoLastPoint = Pos;
+		}
+		else if (Dist >= MoveCommitStep)
+		{
+			// Commit one travelled segment (cap a single segment to 15 m against coordinate glitches).
+			MoveAmmoAccum += FMath::Min(Dist, 1500.0f);
+			MoveAmmoLastPoint = Pos;
+			if (MoveAmmoAccum >= AmmoDistanceStep)
 			{
-				SetLocalAmmo(P, MagazineSize);
-				AutoReloadTimer = 0.0f;
+				int32 Gain = FMath::FloorToInt(MoveAmmoAccum / AmmoDistanceStep);
+				Gain = FMath::Min(Gain, MaxAmmo - Ammo);
+				Ammo += Gain;
+				SetLocalAmmo(P, Ammo);
+				if (Ammo >= MaxAmmo)
+				{
+					MoveAmmoAccum = 0.0f;
+				}
+				else
+				{
+					MoveAmmoAccum -= AmmoDistanceStep * static_cast<float>(Gain);
+				}
 			}
 		}
-		else
+	}
+
+	if (bAutoWalkTest && bPlaying)
+	{
+		if (!bAutoWalkInit)
 		{
-			AutoReloadTimer = 0.0f;
+			bAutoWalkInit = true;
+			AutoWalkBase = P->GetActorLocation();
+			AutoWalkPhase = 0.0f;
+			AutoWalkLogTimer = 0.0f;
+			UE_LOG(LogTemp, Warning, TEXT("EllicArena walk-test start: AMMO=%d"), ReadLocalAmmo(P));
+		}
+		AutoWalkPhase += DeltaSeconds;
+		const float Offset = FMath::Sin(AutoWalkPhase * 1.1f) * 260.0f;
+		P->SetActorLocation(AutoWalkBase + FVector(Offset, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		AutoWalkLogTimer += DeltaSeconds;
+		if (AutoWalkLogTimer >= 1.0f)
+		{
+			AutoWalkLogTimer = 0.0f;
+			UE_LOG(LogTemp, Warning, TEXT("EllicArena walk-test: AMMO=%d posX=%.0f"), ReadLocalAmmo(P), P->GetActorLocation().X);
 		}
 	}
 
