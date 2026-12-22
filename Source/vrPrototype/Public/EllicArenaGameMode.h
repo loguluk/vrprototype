@@ -56,6 +56,7 @@ private:
 	void PlaceServerSpectatorAt(const FVector& Center);
 	bool ComputeServerHandFloorPoint(AEllicArenaPlayerController* APC, APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const;
 	void ConfigureAllPlayerAvatars();
+	void UpdateServerAvatarPoses();
 
 	int32 ResolveShooterSlot(AActor* Proj, const FVector& SpawnLoc) const;
 	void UpdateProjectiles(float DeltaSeconds);

@@ -1192,9 +1192,49 @@ void AEllicArenaGameMode::DebugSpawnTestShot(APlayerController* PC)
 	}
 }
 
+void AEllicArenaGameMode::UpdateServerAvatarPoses()
+{
+	// The legacy VRPawn blueprint tick on the client still calls its own
+	// Server_UpdateHandTransforms RPC every frame, which overwrites Head_Rep/HandLeft_Rep on
+	// the server with the blueprint's broken relative/world transform. Both that RPC and our
+	// ServerUpdateLeftPose (which writes the GameState slot transforms) are processed at the
+	// start of the world tick during network dispatch, so whoever arrived last won and the
+	// avatar visibly flickered between two positions. Re-apply the authoritative replicated
+	// slot transforms here, after network dispatch, every frame on the server.
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	for (int32 Slot = 0; Slot < 2; ++Slot)
+	{
+		APlayerController* PC = GetSlotPC(Slot);
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Pawn)
+		{
+			continue;
+		}
+		FTransform HandXf = FTransform::Identity;
+		FTransform HeadXf = FTransform::Identity;
+		bool bHasPose = false;
+		if (GS->SlotLeftHandTransforms.Num() > Slot && GS->SlotHeadTransforms.Num() > Slot)
+		{
+			const FTransform& HeadT = GS->SlotHeadTransforms[Slot];
+			if (HeadT.GetLocation().SizeSquared() > 1.0f)
+			{
+				HandXf = GS->SlotLeftHandTransforms[Slot];
+				HeadXf = HeadT;
+				bHasPose = true;
+			}
+		}
+		AEllicArenaPlayerController::ApplyVRPawnAvatarPose(Pawn, false, HandXf, HeadXf, bHasPose);
+	}
+}
+
 void AEllicArenaGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	UpdateServerAvatarPoses();
 	AvatarConfigTimer += DeltaSeconds;
 	if (AvatarConfigTimer >= 0.25f)
 	{
