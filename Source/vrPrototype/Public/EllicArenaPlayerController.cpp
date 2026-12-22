@@ -293,7 +293,8 @@ void AEllicArenaPlayerController::ConfigureVRPawnAvatar(APawn* Pawn, bool bLocal
 
 FTransform AEllicArenaPlayerController::MakeRobotTransform(const FVector& HeadLocation, const FRotator& HeadRotation)
 {
-	// Robot avatar: translation follows the player on XYZ, rotation is yaw-only around Z
+	// Robot avatar: horizontal translation follows the player on XY; height (Z) is pinned to
+	// one level (the floor) in ApplyVRPawnAvatarPose. Rotation is yaw-only around Z
 	// (pitch/roll from the headset are ignored so the robot stays upright).
 	// The exact scale is computed from the mesh bounds in ApplyVRPawnAvatarPose so the robot
 	// stands exactly 1.4 m tall.
@@ -327,20 +328,19 @@ void AEllicArenaPlayerController::ApplyVRPawnAvatarPose(APawn* Pawn, bool bLocal
 			{
 				constexpr float DesiredRobotHeight = 140.0f; // 1.4 m tall
 				float RobotScaleZ = 0.218f;
-				float TopOffsetZ = 0.0f;
+				float FloorOffsetZ = 0.0f;
 				if (StaticMesh)
 				{
 					const FBoxSphereBounds LocalBounds = StaticMesh->GetBounds();
 					const float NativeHeight = FMath::Max(LocalBounds.BoxExtent.Z * 2.0f, 1.0f);
 					RobotScaleZ = DesiredRobotHeight / NativeHeight;
-					// Offset from the mesh pivot to the top of the robot, so the robot's top follows
-					// the tracked head height (XYZ translation, including Z) instead of being pinned
-					// to the pawn root on the floor.
-					TopOffsetZ = (LocalBounds.Origin.Z + LocalBounds.BoxExtent.Z) * RobotScaleZ;
+					FloorOffsetZ = (LocalBounds.Origin.Z - LocalBounds.BoxExtent.Z) * RobotScaleZ;
 				}
 				const FVector RobotScale(RobotScaleZ);
+				// Only XY follows the player; Z stays at one fixed level (feet on the pawn's floor
+				// plane) regardless of headset height/crouching.
 				const FVector RobotHead = RobotTransform.GetLocation();
-				const FVector Loc(RobotHead.X, RobotHead.Y, RobotHead.Z - TopOffsetZ);
+				const FVector Loc(RobotHead.X, RobotHead.Y, Pawn->GetActorLocation().Z - FloorOffsetZ);
 				const float YawOnly = RobotTransform.Rotator().Yaw;
 				Mesh->SetWorldLocationAndRotation(Loc, FRotator(0.0f, YawOnly, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 				Mesh->SetWorldScale3D(RobotScale);
