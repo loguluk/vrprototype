@@ -29,6 +29,7 @@ public:
 	void HandleSelectSide(APlayerController* PC, EEllicSide Side);
 	void HandleRestartMatch(APlayerController* PC);
 	void HandleSetArenaCenter(APlayerController* PC, const FVector& Center);
+	void HandleSetArenaCenterFromHand(APlayerController* PC, const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection);
 	void DebugSpawnTestShot(APlayerController* PC);
 
 private:
@@ -53,6 +54,7 @@ private:
 	void ClearProjectiles();
 	void SpawnServerSpectator();
 	void PlaceServerSpectatorAt(const FVector& Center);
+	bool ComputeServerHandFloorPoint(APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const;
 
 	int32 ResolveShooterSlot(AActor* Proj, const FVector& SpawnLoc) const;
 	void UpdateProjectiles(float DeltaSeconds);

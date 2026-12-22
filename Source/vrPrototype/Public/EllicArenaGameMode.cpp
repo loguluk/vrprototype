@@ -425,6 +425,85 @@ void AEllicArenaGameMode::HandleSetArenaCenter(APlayerController* PC, const FVec
 	UE_LOG(LogTemp, Log, TEXT("EllicArena: arena center calibrated to (%.1f, %.1f)"), C.X, C.Y);
 }
 
+bool AEllicArenaGameMode::ComputeServerHandFloorPoint(APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const
+{
+	if (!Pawn)
+	{
+		return false;
+	}
+	// The ordinary MotionController component is local-only and never replicated. The VRPawn
+	// blueprint replicates the left hand transform via HandLeft_Rep (driven by the client's
+	// HandLeft transform), so the server uses HandLeft_Rep as the calibration origin. Its
+	// rotation is the mannequin hand mesh orientation, not the controller aim, so direction
+	// comes from the client's left controller aim pose.
+	USceneComponent* HandRep = nullptr;
+	for (UActorComponent* Comp : Pawn->GetComponents())
+	{
+		if (Comp && Comp->GetName().Equals(TEXT("HandLeft_Rep"), ESearchCase::IgnoreCase))
+		{
+			HandRep = Cast<USceneComponent>(Comp);
+			break;
+		}
+	}
+	if (!HandRep)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep missing on %s"), *Pawn->GetName());
+		return false;
+	}
+	const FVector Origin = HandRep->GetComponentLocation();
+	const FVector Dir = AimDirection.GetSafeNormal();
+	if (Dir.IsNearlyZero())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration aim direction is zero"));
+		return false;
+	}
+	if (FVector::DistSquared(Origin, FVector::ZeroVector) < 1.0f || Origin.Z < 30.0f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep not tracking yet (origin %.0f,%.0f,%.0f)"), Origin.X, Origin.Y, Origin.Z);
+		return false;
+	}
+	if (Dir.Z >= -0.05f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep not pointing down (origin %.0f,%.0f,%.0f dir %.2f,%.2f,%.2f)"),
+			Origin.X, Origin.Y, Origin.Z, Dir.X, Dir.Y, Dir.Z);
+		return false;
+	}
+	const float T = -Origin.Z / Dir.Z;
+	if (T < 20.0f || T > 4800.0f)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep floor intersection out of range (T=%.0f origin %.0f,%.0f,%.0f)"),
+			T, Origin.X, Origin.Y, Origin.Z);
+		return false;
+	}
+	OutPoint = Origin + Dir * T;
+	OutPoint.Z = 0.0f;
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: hand-rep floor point (%.1f, %.1f) from origin (%.0f,%.0f,%.0f) dir (%.2f,%.2f,%.2f)"),
+		OutPoint.X, OutPoint.Y, Origin.X, Origin.Y, Origin.Z, Dir.X, Dir.Y, Dir.Z);
+	return true;
+}
+
+void AEllicArenaGameMode::HandleSetArenaCenterFromHand(APlayerController* PC, const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection)
+{
+	if (!PC)
+	{
+		return;
+	}
+	FVector HandPoint = FVector::ZeroVector;
+	if (ComputeServerHandFloorPoint(PC->GetPawn(), AimDirection, HandPoint))
+	{
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration source=HandLeft_Rep"));
+		HandleSetArenaCenter(PC, HandPoint);
+		return;
+	}
+	if (bFallbackValid)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration source=client fallback (%.0f, %.0f)"), FallbackCenter.X, FallbackCenter.Y);
+		HandleSetArenaCenter(PC, FallbackCenter);
+		return;
+	}
+	UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration rejected - no valid HandLeft_Rep ray and no client fallback"));
+}
+
 void AEllicArenaGameMode::HandleSelectSide(APlayerController* PC, EEllicSide Side)
 {
 	AEllicArenaGameState* GS = GetArenaGS();

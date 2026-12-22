@@ -119,16 +119,16 @@ bool AEllicArenaGameState::IsSideTaken(EEllicSide Side, int32 ExceptSlot) const
 
 FVector AEllicArenaGameState::GetSpawnLocation(int32 Slot) const
 {
-	const float Sign = (Slot == 0) ? -1.0f : 1.0f;
-	FVector Loc = ArenaCenter + FVector(Sign * EllicArenaConst::ArenaRadius, 0.0f, 0.0f);
+	// Both players always spawn at the single calibrated arena center point.
+	FVector Loc = ArenaCenter;
 	Loc.Z = 0.0f;
 	return Loc;
 }
 
 FRotator AEllicArenaGameState::GetSpawnRotation(int32 Slot) const
 {
-	// Slot 0 stands on the -X edge looking towards +X (centre); slot 1 is on +X looking towards -X.
-	return Slot == 0 ? FRotator(0.0f, 0.0f, 0.0f) : FRotator(0.0f, 180.0f, 0.0f);
+	// Both players face the same direction from the shared spawn point.
+	return FRotator(0.0f, 0.0f, 0.0f);
 }
 
 void AEllicArenaGameState::MulticastBurst_Implementation(FVector Location, FLinearColor Color, uint8 Style)

@@ -23,7 +23,8 @@ public class vrPrototype : ModuleRules
         PrivateDependencyModuleNames.AddRange(new string[] {
             "Slate",
             "SlateCore",
-            "PICOXRHMD"
+            "PICOXRHMD",
+            "PXRPlugin"
         });
 
         // Uncomment if you are using online features

@@ -35,6 +35,7 @@ public:
 	void RequestSelectSide(EEllicSide Side);
 	void RequestRestartMatch();
 	void RequestSetArenaCenter(const FVector& Center);
+	void RequestSetArenaCenterFromLeftHand(const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection);
 
 	UFUNCTION(Server, Reliable, WithValidation)
 	void ServerSelectSide(EEllicSide Side);
@@ -44,6 +45,9 @@ public:
 
 	UFUNCTION(Server, Reliable, WithValidation)
 	void ServerSetArenaCenter(FVector Center);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void ServerSetArenaCenterFromHand(FVector FallbackCenter, bool bFallbackValid, FVector AimDirection);
 
 	UFUNCTION(Client, Reliable)
 	void ClientTeleportPawn(FVector Location, FRotator Rotation);
@@ -69,6 +73,9 @@ private:
 	void UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds);
 	void UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness);
 	USceneComponent* FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const;
+	USceneComponent* FindPawnComponentExact(APawn* InPawn, const TCHAR* ExactName) const;
+	USceneComponent* FindClientLeftAimSource(APawn* InPawn) const;
+	USceneComponent* FindClientLeftHandPositionSource(APawn* InPawn) const;
 	bool IsAnyTriggerDown(const TArray<FKey>& Keys) const;
 	bool IsLeftTriggerDown() const;
 	int32 ReadLocalAmmo(const APawn* InPawn) const;
@@ -93,6 +100,9 @@ private:
 	TObjectPtr<UStaticMeshComponent> LeftRayMesh;
 
 	UPROPERTY()
+	TObjectPtr<UWidgetComponent> OldVrWidgetComp;
+
+	UPROPERTY()
 	TObjectPtr<UEllicServerStatusWidget> ServerStatusWidget;
 
 	UPROPERTY()
@@ -109,6 +119,7 @@ private:
 	bool bMenuVisibleLast = false;
 	bool bInteractionActive = false;
 	bool bPrevLeftTrigger = false;
+	bool bLoggedLeftTriggerState = false;
 	bool bUiPointerDown = false;
 	bool bCalibrating = false;
 	bool bCalibValid = false;
