@@ -293,10 +293,11 @@ void AEllicArenaPlayerController::ConfigureVRPawnAvatar(APawn* Pawn, bool bLocal
 
 FTransform AEllicArenaPlayerController::MakeRobotTransform(const FVector& HeadLocation, const FRotator& HeadRotation)
 {
-	// Match the VRPawn blueprint's robot orientation convention (HMD forward has -90 yaw).
+	// Robot avatar: translation follows the player on XYZ, rotation is yaw-only around Z
+	// (pitch/roll from the headset are ignored so the robot stays upright).
 	// The exact scale is computed from the mesh bounds in ApplyVRPawnAvatarPose so the robot
 	// stands exactly 1.4 m tall.
-	return FTransform(FRotator(HeadRotation.Pitch, HeadRotation.Yaw - 90.0f, HeadRotation.Roll),
+	return FTransform(FRotator(0.0f, HeadRotation.Yaw - 90.0f, 0.0f),
 		HeadLocation, FVector(1.0f));
 }
 
@@ -336,7 +337,8 @@ void AEllicArenaPlayerController::ApplyVRPawnAvatarPose(APawn* Pawn, bool bLocal
 				}
 				const FVector RobotScale(RobotScaleZ);
 				const FVector Loc(RobotTransform.GetLocation().X, RobotTransform.GetLocation().Y, Pawn->GetActorLocation().Z - FloorOffsetZ);
-				Mesh->SetWorldLocationAndRotation(Loc, RobotTransform.Rotator(), false, nullptr, ETeleportType::TeleportPhysics);
+				const float YawOnly = RobotTransform.Rotator().Yaw;
+				Mesh->SetWorldLocationAndRotation(Loc, FRotator(0.0f, YawOnly, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 				Mesh->SetWorldScale3D(RobotScale);
 			}
 		}
