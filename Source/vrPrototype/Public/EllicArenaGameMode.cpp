@@ -7,6 +7,8 @@
 #include "EngineUtils.h"
 #include "GameFramework/GameSession.h"
 #include "GameFramework/ProjectileMovementComponent.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
 #include "OnlineSubsystem.h"
 #include "Interfaces/OnlineSessionInterface.h"
 #include "Interfaces/OnlineIdentityInterface.h"
@@ -197,29 +199,26 @@ void AEllicArenaGameMode::SpawnServerSpectator()
 	{
 		return;
 	}
-	UClass* VRSpectatorClass = LoadClass<AActor>(nullptr, TEXT("/Game/blueprints/characters/VRSpectator.VRSpectator_C"));
-	if (!VRSpectatorClass)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicArena: VRSpectator class not found for server spectator"));
-		return;
-	}
+	// Plain fixed camera actor for the server/spectator view. The old VRSpectator blueprint
+	// is an interactive fly camera driven by Enhanced Input (WASD/mouse/gamepad); any gamepad
+	// paired with the server PC (e.g. the ESP32 gamepad) continuously flew it around, which
+	// looked like the whole server view flickering/jumping. A camera actor ignores all input.
 	const FVector Center = EllicArenaConst::DefaultCenter();
 	const FVector Loc(Center.X - 1500.0f, Center.Y, 420.0f);
 	const FVector Target(Center.X, Center.Y, 80.0f);
 	FActorSpawnParameters Params;
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-	ServerSpectator = GetWorld()->SpawnActor<AActor>(VRSpectatorClass, Loc, (Target - Loc).Rotation(), Params);
-	if (ServerSpectator)
+	ACameraActor* Camera = GetWorld()->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Loc, (Target - Loc).Rotation(), Params);
+	if (Camera)
 	{
-		// Enable the blueprint spectator input/camera if it exposes a no-argument enable event.
-		if (UFunction* EnableFn = ServerSpectator->FindFunction(FName(TEXT("EnableVRSpectator"))))
+		Camera->SetActorTickEnabled(false);
+		if (UCameraComponent* CamComp = Camera->GetCameraComponent())
 		{
-			if (EnableFn->ParmsSize == 0)
-			{
-				ServerSpectator->ProcessEvent(EnableFn, nullptr);
-			}
+			CamComp->SetFieldOfView(90.0f);
+			CamComp->bConstrainAspectRatio = false;
 		}
-		UE_LOG(LogTemp, Log, TEXT("EllicArena: VRSpectator spawned for server view at (%.0f,%.0f,%.0f)"), Loc.X, Loc.Y, Loc.Z);
+		ServerSpectator = Camera;
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: fixed server spectator camera spawned at (%.0f,%.0f,%.0f)"), Loc.X, Loc.Y, Loc.Z);
 		// PostLogin for the host may have run before GameMode::BeginPlay, so bind the view target here too.
 		if (IsValid(HostPC))
 		{
