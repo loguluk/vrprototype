@@ -285,7 +285,9 @@ void AEllicArenaGameMode::PostLogin(APlayerController* NewPlayer)
 	}
 	if (APawn* P = NewPlayer->GetPawn())
 	{
+		P->SetReplicates(true);
 		P->SetReplicateMovement(true);
+		AEllicArenaPlayerController::ConfigureVRPawnAvatar(P, false);
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("EllicArena: remote player assigned slot %d (connected=%d)"), Free, NumRemotePlayers());
@@ -425,7 +427,7 @@ void AEllicArenaGameMode::HandleSetArenaCenter(APlayerController* PC, const FVec
 	UE_LOG(LogTemp, Log, TEXT("EllicArena: arena center calibrated to (%.1f, %.1f)"), C.X, C.Y);
 }
 
-bool AEllicArenaGameMode::ComputeServerHandFloorPoint(APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const
+bool AEllicArenaGameMode::ComputeServerHandFloorPoint(AEllicArenaPlayerController* APC, APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const
 {
 	if (!Pawn)
 	{
@@ -433,9 +435,8 @@ bool AEllicArenaGameMode::ComputeServerHandFloorPoint(APawn* Pawn, const FVector
 	}
 	// The ordinary MotionController component is local-only and never replicated. The VRPawn
 	// blueprint replicates the left hand transform via HandLeft_Rep (driven by the client's
-	// HandLeft transform), so the server uses HandLeft_Rep as the calibration origin. Its
-	// rotation is the mannequin hand mesh orientation, not the controller aim, so direction
-	// comes from the client's left controller aim pose.
+	// HandLeft transform), and our controller also pushes the left pose to the server every
+	// frame so HandLeft_Rep/LeftHandTransform are up to date even if the legacy timer stalls.
 	USceneComponent* HandRep = nullptr;
 	for (UActorComponent* Comp : Pawn->GetComponents())
 	{
@@ -445,13 +446,21 @@ bool AEllicArenaGameMode::ComputeServerHandFloorPoint(APawn* Pawn, const FVector
 			break;
 		}
 	}
-	if (!HandRep)
+	FVector ClientHand = FVector::ZeroVector;
+	FVector ClientAim = FVector::ForwardVector;
+	const bool bHasPose = APC && APC->GetServerLeftPose(ClientHand, ClientAim);
+	FVector Origin = HandRep ? HandRep->GetComponentLocation() : (bHasPose ? ClientHand : FVector::ZeroVector);
+	if (bHasPose && (!HandRep || Origin.Z < 30.0f || FVector::Dist(Origin, ClientHand) > 250.0f))
 	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep missing on %s"), *Pawn->GetName());
-		return false;
+		// HandLeft_Rep is missing or still at its spawn/blueprint default: use the latest pose
+		// received directly from the owning client controller.
+		Origin = ClientHand;
 	}
-	const FVector Origin = HandRep->GetComponentLocation();
-	const FVector Dir = AimDirection.GetSafeNormal();
+	FVector Dir = AimDirection.GetSafeNormal();
+	if (Dir.IsNearlyZero() && bHasPose)
+	{
+		Dir = ClientAim.GetSafeNormal();
+	}
 	if (Dir.IsNearlyZero())
 	{
 		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration aim direction is zero"));
@@ -459,26 +468,27 @@ bool AEllicArenaGameMode::ComputeServerHandFloorPoint(APawn* Pawn, const FVector
 	}
 	if (FVector::DistSquared(Origin, FVector::ZeroVector) < 1.0f || Origin.Z < 30.0f)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep not tracking yet (origin %.0f,%.0f,%.0f)"), Origin.X, Origin.Y, Origin.Z);
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand origin not tracking yet (origin %.0f,%.0f,%.0f handrep=%d clientpose=%d)"),
+			Origin.X, Origin.Y, Origin.Z, HandRep ? 1 : 0, bHasPose ? 1 : 0);
 		return false;
 	}
 	if (Dir.Z >= -0.05f)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep not pointing down (origin %.0f,%.0f,%.0f dir %.2f,%.2f,%.2f)"),
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration aim not pointing down (origin %.0f,%.0f,%.0f dir %.2f,%.2f,%.2f)"),
 			Origin.X, Origin.Y, Origin.Z, Dir.X, Dir.Y, Dir.Z);
 		return false;
 	}
 	const float T = -Origin.Z / Dir.Z;
 	if (T < 20.0f || T > 4800.0f)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration hand-rep floor intersection out of range (T=%.0f origin %.0f,%.0f,%.0f)"),
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration floor intersection out of range (T=%.0f origin %.0f,%.0f,%.0f)"),
 			T, Origin.X, Origin.Y, Origin.Z);
 		return false;
 	}
 	OutPoint = Origin + Dir * T;
 	OutPoint.Z = 0.0f;
-	UE_LOG(LogTemp, Log, TEXT("EllicArena: hand-rep floor point (%.1f, %.1f) from origin (%.0f,%.0f,%.0f) dir (%.2f,%.2f,%.2f)"),
-		OutPoint.X, OutPoint.Y, Origin.X, Origin.Y, Origin.Z, Dir.X, Dir.Y, Dir.Z);
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: hand-rep floor point (%.1f, %.1f) from origin (%.0f,%.0f,%.0f) dir (%.2f,%.2f,%.2f) clientpose=%d handrep=%d"),
+		OutPoint.X, OutPoint.Y, Origin.X, Origin.Y, Origin.Z, Dir.X, Dir.Y, Dir.Z, bHasPose ? 1 : 0, HandRep ? 1 : 0);
 	return true;
 }
 
@@ -489,7 +499,7 @@ void AEllicArenaGameMode::HandleSetArenaCenterFromHand(APlayerController* PC, co
 		return;
 	}
 	FVector HandPoint = FVector::ZeroVector;
-	if (ComputeServerHandFloorPoint(PC->GetPawn(), AimDirection, HandPoint))
+	if (ComputeServerHandFloorPoint(Cast<AEllicArenaPlayerController>(PC), PC->GetPawn(), AimDirection, HandPoint))
 	{
 		UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration source=HandLeft_Rep"));
 		HandleSetArenaCenter(PC, HandPoint);
@@ -502,6 +512,21 @@ void AEllicArenaGameMode::HandleSetArenaCenterFromHand(APlayerController* PC, co
 		return;
 	}
 	UE_LOG(LogTemp, Warning, TEXT("EllicArena: calibration rejected - no valid HandLeft_Rep ray and no client fallback"));
+}
+
+void AEllicArenaGameMode::ConfigureAllPlayerAvatars()
+{
+	if (UWorld* World = GetWorld())
+	{
+		for (TActorIterator<APawn> It(World); It; ++It)
+		{
+			APawn* Pawn = *It;
+			if (Pawn && Pawn->GetClass()->GetName().Contains(TEXT("VRPawn")))
+			{
+				AEllicArenaPlayerController::ConfigureVRPawnAvatar(Pawn, false);
+			}
+		}
+	}
 }
 
 void AEllicArenaGameMode::HandleSelectSide(APlayerController* PC, EEllicSide Side)
@@ -1168,6 +1193,12 @@ void AEllicArenaGameMode::DebugSpawnTestShot(APlayerController* PC)
 void AEllicArenaGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	AvatarConfigTimer += DeltaSeconds;
+	if (AvatarConfigTimer >= 0.25f)
+	{
+		AvatarConfigTimer = 0.0f;
+		ConfigureAllPlayerAvatars();
+	}
 	AEllicArenaGameState* GS = GetArenaGS();
 	if (!GS)
 	{

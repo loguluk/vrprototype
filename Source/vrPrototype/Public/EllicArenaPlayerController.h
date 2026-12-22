@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/PlayerController.h"
+#include "Math/Box2D.h"
 #include "EllicArenaTypes.h"
 #include "EllicArenaPlayerController.generated.h"
 
@@ -48,6 +49,18 @@ public:
 
 	UFUNCTION(Server, Reliable, WithValidation)
 	void ServerSetArenaCenterFromHand(FVector FallbackCenter, bool bFallbackValid, FVector AimDirection);
+
+	UFUNCTION(Server, Unreliable)
+	void ServerUpdateLeftPose(FVector HandLocation, FRotator HandRotation, FVector AimLocation, FVector AimDirection, FVector HeadLocation, FRotator HeadRotation);
+
+
+	bool GetServerLeftPose(FVector& OutHandLocation, FVector& OutAimDirection) const;
+	bool GetServerHeadPose(FVector& OutHeadLocation, FRotator& OutHeadRotation) const;
+
+	/** Makes the VRPawn's big robot avatar and hand representations visible on every view. */
+	static void ConfigureVRPawnAvatar(APawn* Pawn, bool bLocalOwner);
+	static void ApplyVRPawnAvatarPose(APawn* Pawn, bool bLocalOwner, const FTransform& LeftHandTransform, const FTransform& RobotTransform, bool bHasPose);
+	static FTransform MakeRobotTransform(const FVector& HeadLocation, const FRotator& HeadRotation);
 
 	UFUNCTION(Client, Reliable)
 	void ClientTeleportPawn(FVector Location, FRotator Rotation);
@@ -104,6 +117,26 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UEllicServerStatusWidget> ServerStatusWidget;
+
+	FBox2D MenuSharksRect;
+	FBox2D MenuRobotsRect;
+	FBox2D MenuRestartRect;
+	bool bMenuRectsValid = false;
+	bool bPanelRayHit = false;
+	FVector PanelRayHitPoint = FVector::ZeroVector;
+	EEllicSide HoveredMenuSide = EEllicSide::None;
+	bool bHoveredRestart = false;
+
+	// Server-side copy of the latest left-hand pose sent by this client.
+	FVector ServerLeftHandLocation = FVector::ZeroVector;
+	FRotator ServerLeftHandRotation = FRotator::ZeroRotator;
+	FVector ServerLeftAimDirection = FVector::ForwardVector;
+	FVector ServerHeadLocation = FVector::ZeroVector;
+	FRotator ServerHeadRotation = FRotator::ZeroRotator;
+	bool bHasServerLeftPose = false;
+	bool bHasServerHeadPose = false;
+	float PoseSyncTimer = 0.0f;
+	float AvatarConfigTimer = 0.0f;
 
 	UPROPERTY()
 	TObjectPtr<class UMaterialInstanceDynamic> RayMatGood;

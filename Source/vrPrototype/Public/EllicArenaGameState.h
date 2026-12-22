@@ -54,6 +54,13 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
 	int32 PopupPoints = 0;
 
+	/** Per-slot replicated left hand and robot/head transforms for remote avatars. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
+	TArray<FTransform> SlotLeftHandTransforms;
+
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
+	TArray<FTransform> SlotHeadTransforms;
+
 	int32 GetScore(int32 Slot) const { return Slot == 0 ? Score0 : (Slot == 1 ? Score1 : 0); }
 	EEllicSide GetSide(int32 Slot) const { return Slot == 0 ? Side0 : (Slot == 1 ? Side1 : EEllicSide::None); }
 	bool IsConnected(int32 Slot) const { return Slot == 0 ? bSlot0Connected : (Slot == 1 ? bSlot1Connected : false); }

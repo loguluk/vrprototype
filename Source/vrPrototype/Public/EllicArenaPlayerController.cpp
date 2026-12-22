@@ -8,8 +8,11 @@
 #include "Components/WidgetInteractionComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Camera/CameraComponent.h"
+#include "MotionControllerComponent.h"
 #include "GameFramework/Pawn.h"
 #include "Engine/World.h"
+#include "Engine/StaticMesh.h"
+#include "EngineUtils.h"
 #include "Engine/GameViewportClient.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Net/UnrealNetwork.h"
@@ -143,6 +146,7 @@ bool AEllicArenaPlayerController::IsLeftTriggerDown() const
 	// some PICO runtimes report the click key only briefly, while the axis stays reliable.
 	static const TArray<FKey> ClickKeys = {
 		FKey(FName(TEXT("PICOTouch_Left_Trigger_Click"))),
+		FKey(FName(TEXT("PICOTouch_Left_Grip_Click"))),
 		FKey(FName(TEXT("OculusTouch_Left_Trigger_Click"))),
 		FKey(FName(TEXT("Vive_Left_Trigger_Click"))),
 		FKey(FName(TEXT("ValveIndex_Left_Trigger_Click"))),
@@ -154,6 +158,7 @@ bool AEllicArenaPlayerController::IsLeftTriggerDown() const
 	}
 	static const TArray<FKey> AxisKeys = {
 		FKey(FName(TEXT("PICOTouch_Left_Trigger_Axis"))),
+		FKey(FName(TEXT("PICOTouch_Left_Grip_Axis"))),
 		FKey(FName(TEXT("OculusTouch_Left_Trigger_Axis"))),
 		FKey(FName(TEXT("Vive_Left_Trigger_Axis"))),
 		FKey(FName(TEXT("ValveIndex_Left_Trigger_Axis"))),
@@ -169,22 +174,32 @@ bool AEllicArenaPlayerController::IsLeftTriggerDown() const
 #if PLATFORM_ANDROID
 	// Direct PICO SDK fallback: on some PICO OS builds triggerclickValue is not emitted through
 	// the Unreal key state, while the raw controller input state always carries triggerValue.
-	static bool bPicoResolved = false;
 	static int32 (*PxrGetControllerInputStateFn)(uint32_t, PxrControllerInputState*) = nullptr;
-	if (!bPicoResolved)
+	static bool bPicoResolveLogged = false;
+	static void* PxrHandle = nullptr;
+	if (!PxrGetControllerInputStateFn)
 	{
-		bPicoResolved = true;
-		if (void* PxrHandle = FPlatformProcess::GetDllHandle(TEXT("libpxr_api.so")))
+		if (!PxrHandle)
+		{
+			PxrHandle = FPlatformProcess::GetDllHandle(TEXT("libpxr_api.so"));
+		}
+		if (PxrHandle)
 		{
 			PxrGetControllerInputStateFn = reinterpret_cast<int32(*)(uint32_t, PxrControllerInputState*)>(
 				FPlatformProcess::GetDllExport(PxrHandle, TEXT("Pxr_GetControllerInputState")));
+		}
+		if (!bPicoResolveLogged && PxrGetControllerInputStateFn)
+		{
+			bPicoResolveLogged = true;
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: PICO raw trigger polling ready"));
 		}
 	}
 	if (PxrGetControllerInputStateFn)
 	{
 		PxrControllerInputState State = {};
-		// 0 = PICO left controller.
-		if (PxrGetControllerInputStateFn(0, &State) == 0 && (State.triggerclickValue != 0 || State.triggerValue > 0.35f))
+		// 0 = PICO left controller. Grip is accepted as an alternate button in VR menus.
+		if (PxrGetControllerInputStateFn(0, &State) == 0
+			&& (State.triggerclickValue != 0 || State.triggerValue > 0.35f || State.gripValue > 0.5f))
 		{
 			return true;
 		}
@@ -216,6 +231,152 @@ void AEllicArenaPlayerController::SetLocalAmmo(APawn* InPawn, int32 NewAmmo) con
 	{
 		Prop->SetPropertyValue_InContainer(InPawn, NewAmmo);
 	}
+}
+
+void AEllicArenaPlayerController::ConfigureVRPawnAvatar(APawn* Pawn, bool bLocalOwner)
+{
+	if (!Pawn)
+	{
+		return;
+	}
+	if (Pawn->HasAuthority() && !Pawn->GetIsReplicated())
+	{
+		Pawn->SetReplicates(true);
+	}
+	// The legacy VRPawn blueprint tick has a broken relative/world interpolation for its
+	// replicated hands/robot (Head_Rep drifts far away from the player). Keep its tick only on
+	// the owning client (hand animation/input); on the server and remote proxies we drive the
+	// replicated visuals ourselves from the pose RPC/GameState.
+	if (!bLocalOwner)
+	{
+		Pawn->SetActorTickEnabled(false);
+	}
+	for (UActorComponent* Comp : Pawn->GetComponents())
+	{
+		UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Comp);
+		if (!Mesh)
+		{
+			continue;
+		}
+		const FString CompName = Mesh->GetName();
+		const UStaticMesh* StaticMesh = Mesh->GetStaticMesh();
+		const bool bIsRobot = CompName.Equals(TEXT("Head_Rep"))
+			|| (StaticMesh && StaticMesh->GetPathName().Contains(TEXT("kaino_mech")));
+		if (bIsRobot)
+		{
+			// Head_Rep carries the big mech mesh in VRPawn. It is the remote avatar/robot:
+			// visible to the server spectator and to the other player, hidden from its owner.
+			Mesh->SetVisibility(!bLocalOwner, true);
+			Mesh->SetHiddenInGame(bLocalOwner);
+			Mesh->SetOwnerNoSee(false);
+			Mesh->SetOnlyOwnerSee(false);
+			Mesh->SetCastShadow(false);
+			if (Pawn->HasAuthority())
+			{
+				Mesh->SetIsReplicated(true);
+			}
+		}
+		else if (CompName.Equals(TEXT("HandLeft_Rep")))
+		{
+			Mesh->SetVisibility(!bLocalOwner, true);
+			Mesh->SetHiddenInGame(bLocalOwner);
+			Mesh->SetOwnerNoSee(false);
+		}
+		else if (CompName.Equals(TEXT("HandRight_Rep")))
+		{
+			// Right controller is strapped to ELLIC and not replicated by us.
+			Mesh->SetVisibility(false, true);
+			Mesh->SetHiddenInGame(true);
+		}
+	}
+}
+
+FTransform AEllicArenaPlayerController::MakeRobotTransform(const FVector& HeadLocation, const FRotator& HeadRotation)
+{
+	// Match the VRPawn blueprint's robot orientation convention (HMD forward has -90 yaw).
+	// The exact scale is computed from the mesh bounds in ApplyVRPawnAvatarPose so the robot
+	// stands exactly 1.4 m tall.
+	return FTransform(FRotator(HeadRotation.Pitch, HeadRotation.Yaw - 90.0f, HeadRotation.Roll),
+		HeadLocation, FVector(1.0f));
+}
+
+void AEllicArenaPlayerController::ApplyVRPawnAvatarPose(APawn* Pawn, bool bLocalOwner, const FTransform& LeftHandTransform, const FTransform& RobotTransform, bool bHasPose)
+{
+	if (!Pawn)
+	{
+		return;
+	}
+	for (UActorComponent* Comp : Pawn->GetComponents())
+	{
+		UStaticMeshComponent* Mesh = Cast<UStaticMeshComponent>(Comp);
+		if (!Mesh)
+		{
+			continue;
+		}
+		const FString CompName = Mesh->GetName();
+		const UStaticMesh* StaticMesh = Mesh->GetStaticMesh();
+		const bool bIsRobot = CompName.Equals(TEXT("Head_Rep"))
+			|| (StaticMesh && StaticMesh->GetPathName().Contains(TEXT("kaino_mech")));
+		if (bIsRobot)
+		{
+			Mesh->SetVisibility(!bLocalOwner, true);
+			Mesh->SetHiddenInGame(bLocalOwner);
+			Mesh->SetOwnerNoSee(false);
+			if (!bLocalOwner && bHasPose)
+			{
+				constexpr float DesiredRobotHeight = 140.0f; // 1.4 m tall
+				float RobotScaleZ = 0.218f;
+				float FloorOffsetZ = 0.0f;
+				if (StaticMesh)
+				{
+					const FBoxSphereBounds LocalBounds = StaticMesh->GetBounds();
+					const float NativeHeight = FMath::Max(LocalBounds.BoxExtent.Z * 2.0f, 1.0f);
+					RobotScaleZ = DesiredRobotHeight / NativeHeight;
+					FloorOffsetZ = (LocalBounds.Origin.Z - LocalBounds.BoxExtent.Z) * RobotScaleZ;
+				}
+				const FVector RobotScale(RobotScaleZ);
+				const FVector Loc(RobotTransform.GetLocation().X, RobotTransform.GetLocation().Y, Pawn->GetActorLocation().Z - FloorOffsetZ);
+				Mesh->SetWorldLocationAndRotation(Loc, RobotTransform.Rotator(), false, nullptr, ETeleportType::TeleportPhysics);
+				Mesh->SetWorldScale3D(RobotScale);
+			}
+		}
+		else if (CompName.Equals(TEXT("HandLeft_Rep")))
+		{
+			Mesh->SetVisibility(!bLocalOwner, true);
+			Mesh->SetHiddenInGame(bLocalOwner);
+			if (!bLocalOwner && bHasPose)
+			{
+				Mesh->SetWorldLocationAndRotation(LeftHandTransform.GetLocation(), LeftHandTransform.Rotator(), false, nullptr, ETeleportType::TeleportPhysics);
+			}
+		}
+		else if (CompName.Equals(TEXT("HandRight_Rep")))
+		{
+			Mesh->SetVisibility(false, true);
+			Mesh->SetHiddenInGame(true);
+		}
+	}
+}
+
+bool AEllicArenaPlayerController::GetServerLeftPose(FVector& OutHandLocation, FVector& OutAimDirection) const
+{
+	if (!bHasServerLeftPose)
+	{
+		return false;
+	}
+	OutHandLocation = ServerLeftHandLocation;
+	OutAimDirection = ServerLeftAimDirection;
+	return true;
+}
+
+bool AEllicArenaPlayerController::GetServerHeadPose(FVector& OutHeadLocation, FRotator& OutHeadRotation) const
+{
+	if (!bHasServerHeadPose)
+	{
+		return false;
+	}
+	OutHeadLocation = ServerHeadLocation;
+	OutHeadRotation = ServerHeadRotation;
+	return true;
 }
 
 void AEllicArenaPlayerController::DisableOldVrUi(APawn* InPawn)
@@ -317,18 +478,9 @@ void AEllicArenaPlayerController::EnsureLocalUi()
 	}
 
 	// Right controller is fixed on the ELLIC frame; all UI interaction comes from the left controller.
-	InteractionComp = NewObject<UWidgetInteractionComponent>(P, TEXT("EllicUiInteraction"));
-	InteractionComp->SetupAttachment(LeftAim);
-	InteractionComp->RegisterComponent();
-	// Custom hit result: we trace only our own menu component so the legacy VRPawn widget
-	// (which sits 10 cm in front of the camera and is re-shown by the old blueprint) never
-	// steals the pointer ray.
-	InteractionComp->InteractionSource = EWidgetInteractionSource::Custom;
-	InteractionComp->InteractionDistance = 520.0f;
-	InteractionComp->TraceChannel = ECC_Visibility;
-	InteractionComp->bEnableHitTesting = true;
-	InteractionComp->bShowDebug = false;
-	InteractionComp->PointerIndex = 0;
+	// We do our own analytic ray-vs-menu-plane test and direct button hit-testing below, so
+	// WidgetInteractionComponent (and its Slate pointer/focus quirks) is not needed.
+	InteractionComp = nullptr;
 
 	RayMatGood = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.82f, 0.22f, 1.0f));
 	RayMatBad = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.12f, 0.10f, 1.0f));
@@ -357,9 +509,9 @@ void AEllicArenaPlayerController::EnsureLocalUi()
 	bPawnInputEnabled = false;
 
 	bLocalUiInitialized = true;
-	UE_LOG(LogTemp, Log, TEXT("EllicArena: local UI created on client slot=%d pawn=%s camera=%s aimSource=%s hud=%d menu=%d interaction=%d"),
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: local UI created on client slot=%d pawn=%s camera=%s aimSource=%s hud=%d menu=%d"),
 		ArenaSlot, *P->GetClass()->GetName(), *CameraComp->GetName(), *LeftAim->GetName(),
-		HudWidgetComp ? 1 : 0, MenuWidgetComp ? 1 : 0, InteractionComp ? 1 : 0);
+		HudWidgetComp ? 1 : 0, MenuWidgetComp ? 1 : 0);
 }
 
 void AEllicArenaPlayerController::UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness)
@@ -533,87 +685,137 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		MenuWidget->Refresh(this, GS);
 	}
 
-	if (InteractionComp)
+	// Sync the local left-hand and aim pose to the server at ~30 Hz. The legacy VRPawn
+	// blueprint timer is not reliable enough on its own (HandLeft_Rep may stay at the pawn
+	// origin), so the server updates HandLeft_Rep/LeftHandTransform directly from this RPC.
+	PoseSyncTimer += DeltaSeconds;
+	if (PoseSyncTimer >= 0.033f)
 	{
-		if (bMenuVisible && !bInteractionActive)
+		PoseSyncTimer = 0.0f;
+		USceneComponent* AimSourceForSync = FindClientLeftAimSource(P);
+		USceneComponent* HandSourceForSync = FindClientLeftHandPositionSource(P);
+		USceneComponent* HeadSourceForSync = FindPawnComponentExact(P, TEXT("HeadMountedDisplayMesh"));
+		if (!HeadSourceForSync)
 		{
-			InteractionComp->Activate(true);
-			bInteractionActive = true;
+			HeadSourceForSync = FindPawnComponent(P, TEXT("Camera"));
 		}
-		else if (!bMenuVisible && bInteractionActive)
+		if (AimSourceForSync && HandSourceForSync && HeadSourceForSync)
 		{
-			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
-			InteractionComp->Deactivate();
-			bInteractionActive = false;
+			ServerUpdateLeftPose(HandSourceForSync->GetComponentLocation(), HandSourceForSync->GetComponentRotation(),
+				AimSourceForSync->GetComponentLocation(), AimSourceForSync->GetForwardVector(),
+				HeadSourceForSync->GetComponentLocation(), HeadSourceForSync->GetComponentRotation());
+		}
+	}
+
+	// Keep VRPawn's big robot avatar (Head_Rep, mesh kaino_mech) and the replicated hand
+	// representations driven from our replicated pose, independent of the buggy blueprint tick.
+	if (UWorld* World = GetWorld())
+	{
+		const int32 OtherSlot = ArenaSlot >= 0 ? AEllicArenaGameState::OtherSlot(ArenaSlot) : -1;
+		for (TActorIterator<APawn> It(World); It; ++It)
+		{
+			APawn* OtherPawn = *It;
+			if (!OtherPawn || !OtherPawn->GetClass()->GetName().Contains(TEXT("VRPawn")))
+			{
+				continue;
+			}
+			if (OtherPawn == P)
+			{
+				ConfigureVRPawnAvatar(OtherPawn, true);
+				continue;
+			}
+			ConfigureVRPawnAvatar(OtherPawn, false);
+			FTransform LeftHandXf = FTransform::Identity;
+			FTransform RobotXf = FTransform::Identity;
+			bool bHasPose = false;
+			if (GS && OtherSlot >= 0
+				&& GS->SlotLeftHandTransforms.Num() > OtherSlot && GS->SlotHeadTransforms.Num() > OtherSlot)
+			{
+				const FTransform& HeadT = GS->SlotHeadTransforms[OtherSlot];
+				if (HeadT.GetLocation().SizeSquared() > 1.0f)
+				{
+					LeftHandXf = GS->SlotLeftHandTransforms[OtherSlot];
+					RobotXf = HeadT;
+					bHasPose = true;
+				}
+			}
+			ApplyVRPawnAvatarPose(OtherPawn, false, LeftHandXf, RobotXf, bHasPose);
 		}
 	}
 
 	// ---- Left controller only: UI clicks and arena calibration share the left trigger ----
 	// The right controller is fixed on the ELLIC frame, so it is never used for UI/calibration.
+	USceneComponent* AimSource = FindClientLeftAimSource(P);
+	const FVector AimStart = AimSource ? AimSource->GetComponentLocation() : P->GetActorLocation();
+	const FVector AimDir = AimSource ? AimSource->GetForwardVector() : FVector::ForwardVector;
+
 	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
 	const bool bLeftDown = IsLeftTriggerDown();
-
 	if (!bLoggedLeftTriggerState || bLeftDown != bPrevLeftTrigger)
 	{
 		bLoggedLeftTriggerState = true;
 		UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger %s"), bLeftDown ? TEXT("down") : TEXT("up"));
 	}
 
-	if (bInteractionActive && InteractionComp && MenuWidgetComp)
+	// Our own analytic ray vs the head-locked menu plane + direct button rectangle hit-test.
+	// Only an actual enabled button counts as a UI hover: the huge panel must not swallow
+	// the trigger when the player is aiming through it at the floor to calibrate the arena.
+	bool bPanelHit = false;
+	FVector PanelHitPoint = FVector::ZeroVector;
+	EEllicSide HoveredSide = EEllicSide::None;
+	bool bHoverRestart = false;
+	if (bMenuVisible && MenuWidgetComp && MenuWidgetComp->IsVisible() && MenuWidget)
 	{
-		FHitResult MenuHit;
-		if (bMenuVisible && MenuWidgetComp->IsVisible())
+		const FTransform MenuT = MenuWidgetComp->GetComponentTransform();
+		const FVector LocalStart = MenuT.InverseTransformPosition(AimStart);
+		const FVector LocalDir = MenuT.InverseTransformVectorNoScale(AimDir);
+		if (FMath::Abs(LocalDir.X) > KINDA_SMALL_NUMBER)
 		{
-			// Analytic ray vs the menu widget plane. This avoids physics traces hitting the
-			// legacy VRPawn widget/geometry in front of the camera and is fully deterministic.
-			const FVector Start = InteractionComp->GetComponentLocation();
-			const FVector Dir = InteractionComp->GetForwardVector();
-			const FTransform MenuT = MenuWidgetComp->GetComponentTransform();
-			const FVector LocalStart = MenuT.InverseTransformPosition(Start);
-			const FVector LocalDir = MenuT.InverseTransformVectorNoScale(Dir);
-			if (FMath::Abs(LocalDir.X) > KINDA_SMALL_NUMBER)
+			const float PlaneT = -LocalStart.X / LocalDir.X;
+			if (PlaneT > 0.0f)
 			{
-				const float PlaneT = -LocalStart.X / LocalDir.X;
-				if (PlaneT > 0.0f)
+				const FVector LocalPoint = LocalStart + LocalDir * PlaneT;
+				const FVector WorldPoint = MenuT.TransformPosition(LocalPoint);
+				const float WorldDist = static_cast<float>(FVector::Dist(AimStart, WorldPoint));
+				if (WorldDist <= 520.0f)
 				{
-					const FVector LocalPoint = LocalStart + LocalDir * PlaneT;
-					const FVector WorldPoint = MenuT.TransformPosition(LocalPoint);
-					const float WorldDist = static_cast<float>(FVector::Dist(Start, WorldPoint));
-					if (WorldDist <= InteractionComp->InteractionDistance)
+					FVector2D Local2D;
+					MenuWidgetComp->GetLocalHitLocation(WorldPoint, Local2D);
+					const FVector2D DrawSize = MenuWidgetComp->GetDrawSize();
+					if (Local2D.X >= 0.0f && Local2D.X <= DrawSize.X && Local2D.Y >= 0.0f && Local2D.Y <= DrawSize.Y)
 					{
-						FVector2D Local2D;
-						MenuWidgetComp->GetLocalHitLocation(WorldPoint, Local2D);
-						const FVector2D DrawSize = MenuWidgetComp->GetDrawSize();
-						if (Local2D.X >= 0.0f && Local2D.X <= DrawSize.X && Local2D.Y >= 0.0f && Local2D.Y <= DrawSize.Y)
+						bPanelHit = true;
+						PanelHitPoint = WorldPoint;
+						auto InsideRect = [&Local2D](const FBox2D& Rect) -> bool
 						{
-							MenuHit.bBlockingHit = true;
-							MenuHit.Component = MenuWidgetComp;
-							MenuHit.Location = WorldPoint;
-							MenuHit.ImpactPoint = WorldPoint;
-							MenuHit.TraceStart = Start;
-							MenuHit.TraceEnd = Start + Dir * WorldDist;
-							MenuHit.Distance = WorldDist;
-							MenuHit.Time = WorldDist / FMath::Max(InteractionComp->InteractionDistance, 1.0f);
+							return Local2D.X >= Rect.Min.X && Local2D.X <= Rect.Max.X
+								&& Local2D.Y >= Rect.Min.Y && Local2D.Y <= Rect.Max.Y;
+						};
+						FBox2D Rect;
+						if (GS->Phase == EEllicArenaPhase::SideSelect)
+						{
+							if (MenuWidget->GetSideButtonRect(EEllicSide::Sharks, Rect) && InsideRect(Rect))
+							{
+								HoveredSide = EEllicSide::Sharks;
+							}
+							else if (MenuWidget->GetSideButtonRect(EEllicSide::Robots, Rect) && InsideRect(Rect))
+							{
+								HoveredSide = EEllicSide::Robots;
+							}
+						}
+						else if (GS->Phase == EEllicArenaPhase::Finished)
+						{
+							if (MenuWidget->GetRestartButtonRect(Rect) && InsideRect(Rect))
+							{
+								bHoverRestart = true;
+							}
 						}
 					}
 				}
 			}
 		}
-		InteractionComp->SetCustomHitResult(MenuHit);
 	}
 
-	const bool bHoverMenu = bMenuVisible && bInteractionActive && InteractionComp && MenuWidgetComp
-		&& InteractionComp->GetHoveredWidgetComponent() == MenuWidgetComp;
-
-	// Cancel pointer state if the menu disappears.
-	if (!bMenuVisible && bUiPointerDown)
-	{
-		if (InteractionComp)
-		{
-			InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
-		}
-		bUiPointerDown = false;
-	}
 	// Cancel calibration if the phase no longer allows it.
 	if (!bCanCalibrate && bCalibrating)
 	{
@@ -632,13 +834,17 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 
 	if (bLeftDown && !bPrevLeftTrigger)
 	{
-		// Rising edge of left trigger: if pointing at the UI panel, click the button;
-		// otherwise start arena calibration (aim at floor, release to commit).
-		if (bHoverMenu)
+		// Rising edge of the left trigger (or left grip fallback): press a hovered enabled
+		// menu button, otherwise start arena calibration when the current phase allows it.
+		if (HoveredSide != EEllicSide::None)
 		{
-			InteractionComp->PressPointerKey(EKeys::LeftMouseButton);
-			bUiPointerDown = true;
-			UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger UI press (slot=%d phase=%d)"), ArenaSlot, static_cast<int32>(GS->Phase));
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger UI select side=%d (slot=%d phase=%d)"), static_cast<int32>(HoveredSide), ArenaSlot, static_cast<int32>(GS->Phase));
+			RequestSelectSide(HoveredSide);
+		}
+		else if (bHoverRestart)
+		{
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger UI restart (slot=%d)"), ArenaSlot);
+			RequestRestartMatch();
 		}
 		else if (bCanCalibrate)
 		{
@@ -649,23 +855,13 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	}
 	else if (!bLeftDown && bPrevLeftTrigger)
 	{
-		// Falling edge of left trigger.
-		if (bUiPointerDown)
-		{
-			if (InteractionComp)
-			{
-				InteractionComp->ReleasePointerKey(EKeys::LeftMouseButton);
-			}
-			bUiPointerDown = false;
-		}
+		// Falling edge of the left trigger.
 		if (bCalibrating)
 		{
-			UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration released valid=%d point=(%.0f,%.0f)"), bCalibValid ? 1 : 0, CalibPoint.X, CalibPoint.Y);
-			// Server recomputes the floor point from its replicated HandLeft_Rep origin and the
-			// left aim direction; the local point is only a fallback if the replicated hand is
-			// not ready yet.
-			const USceneComponent* AimSource = FindClientLeftAimSource(P);
-			const FVector AimDir = AimSource ? AimSource->GetForwardVector() : FVector::ForwardVector;
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration released valid=%d point=(%.0f,%.0f) aim=(%.2f,%.2f,%.2f)"),
+				bCalibValid ? 1 : 0, CalibPoint.X, CalibPoint.Y, AimDir.X, AimDir.Y, AimDir.Z);
+			// Server recomputes the floor point from its replicated HandLeft_Rep (updated from
+			// our pose RPC) and the left aim direction; the local point is the fallback.
 			RequestSetArenaCenterFromLeftHand(CalibPoint, bCalibValid, AimDir);
 			bCalibrating = false;
 			bCalibValid = false;
@@ -685,9 +881,8 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	if (bCanCalibrate && bCalibrating)
 	{
 		// Held left trigger: thin ray to the floor + preview ring around the future center.
-		// Origin comes from the tracked HandLeft (same data as server HandLeft_Rep), direction
-		// from the controller aim pose.
-		USceneComponent* AimSource = FindClientLeftAimSource(P);
+		// Origin comes from the tracked HandLeft (same data replicated into server HandLeft_Rep),
+		// direction from the controller aim pose.
 		USceneComponent* OriginSource = FindClientLeftHandPositionSource(P);
 		if (AimSource)
 		{
@@ -736,25 +931,15 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 			}
 		}
 	}
-	else if (bMenuVisible && InteractionComp)
+	else if (bMenuVisible)
 	{
-		// Pointer ray from the left controller: shows where the left trigger will click.
-		const FVector Start = InteractionComp->GetComponentLocation();
-		const FVector Dir = InteractionComp->GetForwardVector();
-		float RayLen = 260.0f;
-		if (bHoverMenu)
-		{
-			const FHitResult& Hit = InteractionComp->GetLastHitResult();
-			if (Hit.bBlockingHit)
-			{
-				RayLen = FMath::Clamp(static_cast<float>((Hit.Location - Start).Size()), 10.0f, 500.0f);
-			}
-		}
+		// Pointer ray from the left controller.
+		const FVector RayEnd = bPanelHit ? PanelHitPoint : AimStart + AimDir * 260.0f;
 		if (LeftRayMesh && RayMatGood)
 		{
 			LeftRayMesh->SetMaterial(0, RayMatGood);
 		}
-		UpdateRay(LeftRayMesh, Start, Start + Dir * RayLen, 0.7f);
+		UpdateRay(LeftRayMesh, AimStart, RayEnd, 0.7f);
 	}
 	else
 	{
@@ -864,6 +1049,22 @@ void AEllicArenaPlayerController::UpdateHostStatus(AEllicArenaGameState* GS, flo
 	if (ServerStatusWidget)
 	{
 		ServerStatusWidget->Refresh(GS, DeltaSeconds);
+	}
+	AvatarConfigTimer += DeltaSeconds;
+	if (AvatarConfigTimer >= 0.25f)
+	{
+		AvatarConfigTimer = 0.0f;
+		if (UWorld* World = GetWorld())
+		{
+			for (TActorIterator<APawn> It(World); It; ++It)
+			{
+				APawn* FoundPawn = *It;
+				if (FoundPawn && FoundPawn->GetClass()->GetName().Contains(TEXT("VRPawn")))
+				{
+					ConfigureVRPawnAvatar(FoundPawn, false);
+				}
+			}
+		}
 	}
 	if (!bLoggedHostStatus)
 	{
@@ -983,6 +1184,56 @@ void AEllicArenaPlayerController::ServerSetArenaCenterFromHand_Implementation(FV
 	{
 		GM->HandleSetArenaCenterFromHand(this, FallbackCenter, bFallbackValid, AimDirection);
 	}
+}
+
+void AEllicArenaPlayerController::ServerUpdateLeftPose_Implementation(FVector HandLocation, FRotator HandRotation, FVector AimLocation, FVector AimDirection, FVector HeadLocation, FRotator HeadRotation)
+{
+	if (!FMath::IsFinite(HandLocation.X) || !FMath::IsFinite(HandLocation.Y) || !FMath::IsFinite(HandLocation.Z)
+		|| !FMath::IsFinite(AimDirection.X) || !FMath::IsFinite(AimDirection.Y) || !FMath::IsFinite(AimDirection.Z)
+		|| !FMath::IsFinite(HeadLocation.X) || !FMath::IsFinite(HeadLocation.Y) || !FMath::IsFinite(HeadLocation.Z))
+	{
+		return;
+	}
+	ServerLeftHandLocation = HandLocation;
+	ServerLeftHandRotation = HandRotation;
+	ServerLeftAimDirection = AimDirection.GetSafeNormal();
+	if (ServerLeftAimDirection.IsNearlyZero())
+	{
+		ServerLeftAimDirection = FVector::ForwardVector;
+	}
+	ServerHeadLocation = HeadLocation;
+	ServerHeadRotation = HeadRotation;
+	bHasServerLeftPose = true;
+	bHasServerHeadPose = true;
+
+	const FTransform HandTransform(HandRotation, HandLocation, FVector::OneVector);
+	const FTransform RobotTransform = MakeRobotTransform(HeadLocation, HeadRotation);
+
+	if (AEllicArenaGameState* GS = GetWorld() ? GetWorld()->GetGameState<AEllicArenaGameState>() : nullptr)
+	{
+		const int32 Slot = GetArenaSlot();
+		if (Slot >= 0 && GS->SlotLeftHandTransforms.Num() > Slot && GS->SlotHeadTransforms.Num() > Slot)
+		{
+			GS->SlotLeftHandTransforms[Slot] = HandTransform;
+			GS->SlotHeadTransforms[Slot] = RobotTransform;
+			GS->ForceNetUpdate();
+		}
+	}
+
+	APawn* ControlledPawn = GetPawn();
+	if (!ControlledPawn)
+	{
+		return;
+	}
+	if (FStructProperty* Prop = FindFProperty<FStructProperty>(ControlledPawn->GetClass(), FName(TEXT("LeftHandTransform"))))
+	{
+		if (Prop->Struct == TBaseStructure<FTransform>::Get())
+		{
+			*Prop->ContainerPtrToValuePtr<FTransform>(ControlledPawn) = HandTransform;
+		}
+	}
+	ApplyVRPawnAvatarPose(ControlledPawn, false, HandTransform, RobotTransform, true);
+	ControlledPawn->ForceNetUpdate();
 }
 
 void AEllicArenaPlayerController::ClientTeleportPawn_Implementation(FVector Location, FRotator Rotation)

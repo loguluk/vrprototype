@@ -9,6 +9,8 @@
 AEllicArenaGameState::AEllicArenaGameState()
 {
 	PrimaryActorTick.bCanEverTick = false;
+	SlotLeftHandTransforms.Init(FTransform::Identity, 2);
+	SlotHeadTransforms.Init(FTransform::Identity, 2);
 }
 
 void AEllicArenaGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -26,6 +28,8 @@ void AEllicArenaGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DOREPLIFETIME(AEllicArenaGameState, PopupSerial);
 	DOREPLIFETIME(AEllicArenaGameState, PopupSlot);
 	DOREPLIFETIME(AEllicArenaGameState, PopupPoints);
+	DOREPLIFETIME(AEllicArenaGameState, SlotLeftHandTransforms);
+	DOREPLIFETIME(AEllicArenaGameState, SlotHeadTransforms);
 }
 
 void AEllicArenaGameState::BeginPlay()

@@ -264,6 +264,49 @@ void UEllicArenaMenuWidget::NativeOnInitialized()
 	}
 }
 
+bool UEllicArenaMenuWidget::GetSideButtonRect(EEllicSide Side, FBox2D& OutRect) const
+{
+	UButton* Button = nullptr;
+	if (Side == EEllicSide::Sharks)
+	{
+		Button = SharksButton;
+	}
+	else if (Side == EEllicSide::Robots)
+	{
+		Button = RobotsButton;
+	}
+	if (!Button || !Button->IsVisible() || !Button->GetIsEnabled())
+	{
+		return false;
+	}
+	const FGeometry& G = Button->GetCachedGeometry();
+	const FVector2D Pos = G.GetAbsolutePosition();
+	const FVector2D Size = G.GetLocalSize();
+	if (Size.X < 2.0 || Size.Y < 2.0)
+	{
+		return false;
+	}
+	OutRect = FBox2D(Pos, Pos + Size);
+	return true;
+}
+
+bool UEllicArenaMenuWidget::GetRestartButtonRect(FBox2D& OutRect) const
+{
+	if (!RestartButton || !RestartButton->IsVisible() || !RestartButton->GetIsEnabled())
+	{
+		return false;
+	}
+	const FGeometry& G = RestartButton->GetCachedGeometry();
+	const FVector2D Pos = G.GetAbsolutePosition();
+	const FVector2D Size = G.GetLocalSize();
+	if (Size.X < 2.0 || Size.Y < 2.0)
+	{
+		return false;
+	}
+	OutRect = FBox2D(Pos, Pos + Size);
+	return true;
+}
+
 void UEllicArenaMenuWidget::OnSharksClicked()
 {
 	if (AEllicArenaPlayerController* PC = OwnerPC.Get())

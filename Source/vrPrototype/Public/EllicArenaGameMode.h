@@ -54,7 +54,8 @@ private:
 	void ClearProjectiles();
 	void SpawnServerSpectator();
 	void PlaceServerSpectatorAt(const FVector& Center);
-	bool ComputeServerHandFloorPoint(APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const;
+	bool ComputeServerHandFloorPoint(AEllicArenaPlayerController* APC, APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const;
+	void ConfigureAllPlayerAvatars();
 
 	int32 ResolveShooterSlot(AActor* Proj, const FVector& SpawnLoc) const;
 	void UpdateProjectiles(float DeltaSeconds);
@@ -97,4 +98,5 @@ private:
 	bool bSessionAdjusted = false;
 	bool bLoggedUnresolvedOwner = false;
 	float TestMatchDuration = 0.0f;
+	float AvatarConfigTimer = 0.0f;
 };

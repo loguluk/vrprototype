@@ -1,6 +1,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Math/Box2D.h"
+#include "EllicArenaTypes.h"
 #include "Blueprint/UserWidget.h"
 #include "EllicArenaWidgets.generated.h"
 
@@ -41,6 +43,8 @@ class VRPROTOTYPE_API UEllicArenaMenuWidget : public UUserWidget
 
 public:
 	void Refresh(AEllicArenaPlayerController* PC, AEllicArenaGameState* GS);
+	bool GetSideButtonRect(EEllicSide Side, FBox2D& OutRect) const;
+	bool GetRestartButtonRect(FBox2D& OutRect) const;
 
 protected:
 	virtual void NativeOnInitialized() override;
