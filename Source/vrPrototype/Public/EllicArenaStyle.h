@@ -12,6 +12,9 @@ namespace EllicArenaStyle
 	/** Creates a bright unlit colour material instance from /Game/Ellic/Materials/M_EllicUnlitColor. */
 	VRPROTOTYPE_API UMaterialInstanceDynamic* MakeColorMID(UObject* Outer, const FLinearColor& Color);
 
+	/** Creates a self-lit textured material instance from /Game/ELLIC/Materials/M_EllicUnlitTexture. */
+	VRPROTOTYPE_API UMaterialInstanceDynamic* MakeTextureMID(UObject* Outer, UTexture2D* Texture);
+
 	VRPROTOTYPE_API UStaticMesh* CubeMesh();
 	VRPROTOTYPE_API UStaticMesh* SphereMesh();
 	VRPROTOTYPE_API UStaticMesh* CylinderMesh();

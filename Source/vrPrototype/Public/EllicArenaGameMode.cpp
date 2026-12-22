@@ -421,7 +421,10 @@ void AEllicArenaGameMode::HandleSetArenaCenter(APlayerController* PC, const FVec
 	GS->ArenaCenter = C;
 	GS->ForceNetUpdate();
 	ClearProjectiles();
-	PlacePlayersAtSpawns();
+	// Do NOT teleport the players here: the whole point of calibration is that the arena/ring
+	// moves to the chosen point in the room. Teleporting the players together with the center
+	// made the ring look stationary on the headset (the player moved with it). Players are
+	// placed at the shared calibrated spawn point only when the match starts/resets.
 	PlaceServerSpectatorAt(C);
 	RebuildGifts();
 	UE_LOG(LogTemp, Log, TEXT("EllicArena: arena center calibrated to (%.1f, %.1f)"), C.X, C.Y);

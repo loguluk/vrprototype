@@ -10,6 +10,7 @@ class UStaticMesh;
 class UStaticMeshComponent;
 class USkeletalMesh;
 class USkeletalMeshComponent;
+class UTexture2D;
 class UInstancedStaticMeshComponent;
 class UWidgetComponent;
 class UMaterialInstanceDynamic;
@@ -83,6 +84,15 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UStaticMesh> CreeperMeshAsset;
+
+	UPROPERTY()
+	TObjectPtr<UTexture2D> RobotAlbedoTexture;
+
+	UPROPERTY()
+	TObjectPtr<UTexture2D> RobotAlbedoNclTexture;
+
+	UPROPERTY()
+	TObjectPtr<UTexture2D> CreeperTexture;
 
 	UPROPERTY(ReplicatedUsing = OnRep_State)
 	FVector VisualLocation = FVector::ZeroVector;

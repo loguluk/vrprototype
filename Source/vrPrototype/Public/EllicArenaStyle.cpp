@@ -2,6 +2,7 @@
 #include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Texture2D.h"
 
 namespace EllicArenaStyle
 {
@@ -25,6 +26,34 @@ namespace EllicArenaStyle
 		if (MID)
 		{
 			MID->SetVectorParameterValue(FName(TEXT("Color")), Color);
+		}
+		return MID;
+	}
+
+	UMaterialInstanceDynamic* MakeTextureMID(UObject* Outer, UTexture2D* Texture)
+	{
+		if (!Texture)
+		{
+			return nullptr;
+		}
+		static TWeakObjectPtr<UMaterialInterface> CachedTexBase;
+		if (!CachedTexBase.IsValid())
+		{
+			UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/ELLIC/Materials/M_EllicUnlitTexture.M_EllicUnlitTexture"));
+			if (!Base)
+			{
+				Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Ellic/Materials/M_EllicUnlitColor.M_EllicUnlitColor"));
+			}
+			CachedTexBase = Base;
+		}
+		if (!CachedTexBase.IsValid())
+		{
+			return nullptr;
+		}
+		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(CachedTexBase.Get(), Outer);
+		if (MID)
+		{
+			MID->SetTextureParameterValue(FName(TEXT("Tex")), Texture);
 		}
 		return MID;
 	}

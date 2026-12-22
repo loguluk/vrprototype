@@ -9,6 +9,7 @@
 #include "EllicArenaWidgets.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/Texture2D.h"
 #include "Engine/World.h"
 #include "Engine/Engine.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -85,6 +86,24 @@ AEllicWanderer::AEllicWanderer()
 	{
 		CreeperMeshAsset = CreeperFinder.Object;
 	}
+	// Hard texture references so the cooker always includes the albedo maps used by the
+	// self-lit material instances (creeper and AI robot are otherwise almost black because
+	// the arena has no lights and their original materials only light via the base pass).
+	static ConstructorHelpers::FObjectFinder<UTexture2D> RobotAlbedoFinder(TEXT("/Game/models/Bake_Mech_LOD2_albedo.Bake_Mech_LOD2_albedo"));
+	if (RobotAlbedoFinder.Succeeded())
+	{
+		RobotAlbedoTexture = RobotAlbedoFinder.Object;
+	}
+	static ConstructorHelpers::FObjectFinder<UTexture2D> RobotAlbedoNclFinder(TEXT("/Game/models/Bake_Mech_LOD2_albedo_ncl1_1.Bake_Mech_LOD2_albedo_ncl1_1"));
+	if (RobotAlbedoNclFinder.Succeeded())
+	{
+		RobotAlbedoNclTexture = RobotAlbedoNclFinder.Object;
+	}
+	static ConstructorHelpers::FObjectFinder<UTexture2D> CreeperTexFinder(TEXT("/Game/creeper.creeper"));
+	if (CreeperTexFinder.Succeeded())
+	{
+		CreeperTexture = CreeperTexFinder.Object;
+	}
 }
 
 void AEllicWanderer::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -159,9 +178,26 @@ void AEllicWanderer::BuildVisuals()
 			const float Bottom = (B.Origin.Z - B.BoxExtent.Z) * S;
 			const float Top = (B.Origin.Z + B.BoxExtent.Z) * S;
 			SkelMesh->SetRelativeScale3D(FVector(S, S, S));
-			SkelMesh->SetRelativeRotation(FRotator::ZeroRotator);
+			// The mech mesh faces +Y natively: yaw -90 turns it to face actor +X (same convention
+			// as the original hero/ai blueprints), so it moves and aims forward.
+			SkelMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 			SkelMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -Bottom));
 			SkelMesh->SetVisibility(true);
+			// Self-lit textured MID: the arena is unlit/passthrough, a lit material renders black.
+			const int32 NumMats = SkelMesh->GetNumMaterials();
+			for (int32 MatIdx = 0; MatIdx < NumMats; ++MatIdx)
+			{
+				const UMaterialInterface* CurMat = SkelMesh->GetMaterial(MatIdx);
+				UTexture2D* Tex = RobotAlbedoTexture;
+				if (CurMat && CurMat->GetName().Contains(TEXT("LOD3")) && RobotAlbedoNclTexture)
+				{
+					Tex = RobotAlbedoNclTexture;
+				}
+				if (UMaterialInstanceDynamic* TexMID = EllicArenaStyle::MakeTextureMID(this, Tex))
+				{
+					SkelMesh->SetMaterial(MatIdx, TexMID);
+				}
+			}
 			TopZ = Top - Bottom;
 		}
 	}
@@ -172,13 +208,19 @@ void AEllicWanderer::BuildVisuals()
 		{
 			StaticMesh->SetStaticMesh(Mesh);
 			const FBoxSphereBounds B = Mesh->GetBounds();
-			const float S = 6.0f;
-			const float Bottom = (B.Origin.Z - B.BoxExtent.Z) * S;
-			const float Top = (B.Origin.Z + B.BoxExtent.Z) * S;
-			StaticMesh->SetRelativeScale3D(FVector(S, S, S));
-			StaticMesh->SetRelativeRotation(FRotator(0.0f, 90.0f, 0.0f));
+			// Same proportions as the original creeper blueprint (5.0 x 4.75 x 5.5).
+			const FVector S(5.0f, 4.75f, 5.5f);
+			const float Bottom = (B.Origin.Z - B.BoxExtent.Z) * S.Z;
+			const float Top = (B.Origin.Z + B.BoxExtent.Z) * S.Z;
+			StaticMesh->SetRelativeScale3D(S);
+			// Creeper face is on native +Y; yaw -90 aligns its face with actor +X (movement dir).
+			StaticMesh->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 			StaticMesh->SetRelativeLocation(FVector(0.0f, 0.0f, -Bottom));
 			StaticMesh->SetVisibility(true);
+			if (UMaterialInstanceDynamic* TexMID = EllicArenaStyle::MakeTextureMID(this, CreeperTexture))
+			{
+				StaticMesh->SetMaterial(0, TexMID);
+			}
 			TopZ = Top - Bottom;
 		}
 	}

@@ -327,16 +327,20 @@ void AEllicArenaPlayerController::ApplyVRPawnAvatarPose(APawn* Pawn, bool bLocal
 			{
 				constexpr float DesiredRobotHeight = 140.0f; // 1.4 m tall
 				float RobotScaleZ = 0.218f;
-				float FloorOffsetZ = 0.0f;
+				float TopOffsetZ = 0.0f;
 				if (StaticMesh)
 				{
 					const FBoxSphereBounds LocalBounds = StaticMesh->GetBounds();
 					const float NativeHeight = FMath::Max(LocalBounds.BoxExtent.Z * 2.0f, 1.0f);
 					RobotScaleZ = DesiredRobotHeight / NativeHeight;
-					FloorOffsetZ = (LocalBounds.Origin.Z - LocalBounds.BoxExtent.Z) * RobotScaleZ;
+					// Offset from the mesh pivot to the top of the robot, so the robot's top follows
+					// the tracked head height (XYZ translation, including Z) instead of being pinned
+					// to the pawn root on the floor.
+					TopOffsetZ = (LocalBounds.Origin.Z + LocalBounds.BoxExtent.Z) * RobotScaleZ;
 				}
 				const FVector RobotScale(RobotScaleZ);
-				const FVector Loc(RobotTransform.GetLocation().X, RobotTransform.GetLocation().Y, Pawn->GetActorLocation().Z - FloorOffsetZ);
+				const FVector RobotHead = RobotTransform.GetLocation();
+				const FVector Loc(RobotHead.X, RobotHead.Y, RobotHead.Z - TopOffsetZ);
 				const float YawOnly = RobotTransform.Rotator().Yaw;
 				Mesh->SetWorldLocationAndRotation(Loc, FRotator(0.0f, YawOnly, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 				Mesh->SetWorldScale3D(RobotScale);
