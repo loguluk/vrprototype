@@ -678,14 +678,23 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		AddBox(FVector(HX - 13.0f, 48.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatAmber);
 		for (int32 i = -3; i <= 3; ++i)
 		{
-			UMaterialInstanceDynamic* DotMat = (i % 3 == 0) ? MatRed : ((i % 3 == 1) ? CabinMatAmber : CabinMatGreen);
+			UMaterialInstanceDynamic* DotMat = CabinMatAmber.Get();
+			if (i % 3 == 0)
+			{
+				DotMat = MatRed;
+			}
+			else if (i % 3 == 2)
+			{
+				DotMat = CabinMatGreen.Get();
+			}
 			AddBox(FVector(HX - 13.0f, static_cast<float>(i) * 17.0f, -31.0f), FVector(2.0f, 5.0f, 5.0f), DotMat);
 		}
 		// Side consoles with colored strips.
 		for (int32 sy = -1; sy <= 1; sy += 2)
 		{
+			UMaterialInstanceDynamic* StripMat = (sy < 0) ? CabinMatCyan.Get() : CabinMatAmber.Get();
 			AddBox(FVector(0.0f, sy * (HY - 9.0f), -34.0f), FVector(104.0f, 10.0f, 14.0f), CabinMatFrame);
-			AddBox(FVector(0.0f, sy * (HY - 15.0f), -34.0f), FVector(74.0f, 2.0f, 4.0f), sy < 0 ? CabinMatCyan : CabinMatAmber);
+			AddBox(FVector(0.0f, sy * (HY - 15.0f), -34.0f), FVector(74.0f, 2.0f, 4.0f), StripMat);
 		}
 		// Overhead status lights.
 		AddBox(FVector(36.0f, 0.0f, TopZ - 4.0f), FVector(36.0f, 84.0f, 4.0f), CabinMatPanel);
