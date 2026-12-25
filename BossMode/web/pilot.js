@@ -122,13 +122,29 @@
   async function send() {
     await op('sim_cmd', { forward: keys.fwd, turn: keys.turn, fire: keys.fire });
   }
+  function resetKeys() {
+    keys.fwd = 0; keys.turn = 0; keys.fire = false;
+    send();
+  }
+  // Поток присутствия: не даёт фоновой вкладке «потерять пилота» из-за троттлинга таймеров браузера.
+  async function connectPresence() {
+    try {
+      const r = await fetch('/api/sim_stream', { cache: 'no-store' });
+      if (r.ok && r.body && r.body.getReader) {
+        const reader = r.body.getReader();
+        while (true) { const chunk = await reader.read(); if (chunk.done) break; }
+      }
+    } catch (e) {}
+    setTimeout(connectPresence, 1200);
+  }
   window.addEventListener('DOMContentLoaded', () => {
     canvas = $('pilotCanvas'); ctx = canvas.getContext('2d');
     window.addEventListener('keydown', keyDown); window.addEventListener('keyup', keyUp);
-    window.addEventListener('blur', () => { keys.fwd = 0; keys.turn = 0; keys.fire = false; });
+    window.addEventListener('blur', resetKeys);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) resetKeys(); });
     setInterval(send, 80);
     setInterval(poll, 160);
-    send(); poll();
+    connectPresence(); send(); poll();
     (function loop() { draw(); requestAnimationFrame(loop); })();
   });
 })();

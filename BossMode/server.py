@@ -258,7 +258,7 @@ STATE = {
     'notice': '', 'notice_until': 0.0,
     'custom_avatars': {}, 'std_used': {},
     'piloted_cycle': set(), 'next_pilot': None, 'next_pilot_mode': 'queue', 'skipped': set(),
-    'sim': {'connected': False, 'last_cmd': 0.0, 'forward': 0.0, 'turn': 0.0, 'fire': False},
+    'sim': {'connected': False, 'last_cmd': 0.0, 'streams': 0, 'forward': 0.0, 'turn': 0.0, 'fire': False},
     'hunter_inputs': {}, 'turret_inputs': {},
     'paused': False, 'pause_reason': '',
 }
@@ -1118,7 +1118,9 @@ def tick(dt):
     # связь с симулятором пилота
     sim = STATE['sim']
     sim_was = sim['connected']
-    sim['connected'] = (now - sim['last_cmd'] <= 1.5)
+    # активное потоковое соединение страницы /pilot держит связь даже в фоновой вкладке,
+    # когда браузер троттлит таймеры отправки команд
+    sim['connected'] = (now - sim['last_cmd'] <= 2.0) or (int(sim.get('streams', 0)) > 0)
     if sim_was and not sim['connected'] and STATE['phase'] in ('playing', 'paused'):
         if STATE['phase'] == 'playing':
             set_pause('Потеря связи с пилотом')
@@ -2080,6 +2082,36 @@ class Handler(BaseHTTPRequestHandler):
                 p['last_seen'] = now_t()
                 st = building_state(pid, op=False)
             return self._json({'ok': True, 'state': st})
+        if path == '/api/sim_stream':
+            # Долгоживущий поток присутствия симулятора пилота: пока вкладка /pilot открыта,
+            # соединение держит sim_connected=true, даже если браузер усыпил таймеры вкладки.
+            if not self._op_allowed():
+                return self._op_denied()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'close')
+            self.end_headers()
+            with STATE['lock']:
+                sim = STATE['sim']
+                sim['streams'] = int(sim.get('streams', 0)) + 1
+                sim['connected'] = True
+            try:
+                self.wfile.write(b': connected\n\n')
+                self.wfile.flush()
+                while True:
+                    time.sleep(1.5)
+                    self.wfile.write(b': ping\n\n')
+                    self.wfile.flush()
+            except Exception:
+                pass
+            finally:
+                with STATE['lock']:
+                    sim = STATE['sim']
+                    sim['streams'] = max(0, int(sim.get('streams', 0)) - 1)
+                    if sim['streams'] == 0:
+                        sim['last_cmd'] = 0.0
+            return
         if path == '/api/sim_state':
             # для страницы симулятора пилота (только состояние арены)
             if not self._op_allowed():
