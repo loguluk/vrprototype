@@ -46,6 +46,13 @@ void AEllicArenaPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
 
+	if (IsServerHostController())
+	{
+		// The PC server screen has clickable control buttons on the right; show the mouse cursor.
+		bShowMouseCursor = true;
+		FInputModeGameAndUI InputMode;
+		SetInputMode(InputMode);
+	}
 	if (IsLocalController() && !IsServerHostController())
 	{
 		FParse::Value(FCommandLine::Get(), TEXT("EllicAutoSide="), AutoSide);
@@ -123,6 +130,29 @@ USceneComponent* AEllicArenaPlayerController::FindClientLeftHandPositionSource(A
 	if (USceneComponent* Hand = FindPawnComponentExact(InPawn, TEXT("HandLeft")))
 	{
 		return Hand;
+	}
+	return FindClientLeftAimSource(InPawn);
+}
+
+USceneComponent* AEllicArenaPlayerController::FindClientGunSource(APawn* InPawn) const
+{
+	// The VRPawn blueprint uses the world transform of its "Audio" component as the shot
+	// (muzzle/gun) transform. Use the same component so the laser sight and C++ shots match the gun.
+	if (USceneComponent* AudioComp = FindPawnComponentExact(InPawn, TEXT("Audio")))
+	{
+		return AudioComp;
+	}
+	if (USceneComponent* HandR = FindPawnComponentExact(InPawn, TEXT("HandRight")))
+	{
+		return HandR;
+	}
+	if (USceneComponent* AimR = FindPawnComponentExact(InPawn, TEXT("MotionControllerRightAim")))
+	{
+		return AimR;
+	}
+	if (USceneComponent* GripR = FindPawnComponentExact(InPawn, TEXT("MotionControllerRightGrip")))
+	{
+		return GripR;
 	}
 	return FindClientLeftAimSource(InPawn);
 }
@@ -509,6 +539,18 @@ void AEllicArenaPlayerController::EnsureLocalUi()
 		LeftRayMesh->SetMaterial(0, RayMatGood);
 	}
 
+	// Red laser sight on the gun during the match (local to this player).
+	LaserSightMat = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.06f, 0.04f, 1.0f));
+	LaserSightMesh = MakeRay(TEXT("EllicLaserSight"), LeftAim);
+	if (LaserSightMesh)
+	{
+		if (LaserSightMat)
+		{
+			LaserSightMesh->SetMaterial(0, LaserSightMat);
+		}
+		LaserSightMesh->SetVisibility(false);
+	}
+
 	// Lobby: do not let the old VR pawn fire or teleport until the match is running.
 	P->DisableInput(this);
 	bPawnInputInitialized = true;
@@ -538,6 +580,162 @@ void AEllicArenaPlayerController::UpdateRay(UStaticMeshComponent* Ray, const FVe
 	Ray->SetVisibility(true);
 }
 
+void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
+{
+	if (!P)
+	{
+		return;
+	}
+	auto FindRightController = [this, P]() -> USceneComponent*
+	{
+		if (USceneComponent* C = FindPawnComponentExact(P, TEXT("MotionControllerRightGrip")))
+		{
+			return C;
+		}
+		if (USceneComponent* C = FindPawnComponentExact(P, TEXT("MotionControllerRightAim")))
+		{
+			return C;
+		}
+		return FindPawnComponent(P, TEXT("RightGrip"));
+	};
+	USceneComponent* RightComp = FindRightController();
+	if (!bCabinCreated)
+	{
+		if (!RightComp)
+		{
+			return;
+		}
+		USceneComponent* CameraComp = FindPawnComponent(P, TEXT("Camera"));
+		if (!CameraComp)
+		{
+			return;
+		}
+		const FVector EyeLoc = CameraComp->GetComponentLocation();
+		const FTransform RightT = RightComp->GetComponentTransform();
+		// Wait until both the headset and right-controller poses are valid (not at the floor origin).
+		if (EyeLoc.Z < P->GetActorLocation().Z + 40.0f || RightT.GetLocation().Z < P->GetActorLocation().Z + 10.0f)
+		{
+			return;
+		}
+		CabinMatFrame = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.10f, 0.15f, 0.24f, 1.0f));
+		CabinMatPanel = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.025f, 0.04f, 0.065f, 1.0f));
+		CabinMatCyan = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.05f, 0.75f, 1.0f, 1.0f));
+		CabinMatGreen = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.10f, 0.95f, 0.35f, 1.0f));
+		CabinMatAmber = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.62f, 0.05f, 1.0f));
+		UMaterialInstanceDynamic* MatAccent = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.95f, 0.48f, 0.08f, 1.0f));
+		UMaterialInstanceDynamic* MatRed = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.10f, 0.08f, 1.0f));
+
+		CabinRoot = NewObject<USceneComponent>(P, TEXT("EllicCabinRoot"));
+		CabinRoot->SetupAttachment(P->GetRootComponent());
+		CabinRoot->RegisterComponent();
+		CabinParts.Reset();
+
+		auto AddBox = [this, P](const FVector& Loc, const FVector& SizeCm, UMaterialInstanceDynamic* Mat) -> UStaticMeshComponent*
+		{
+			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(P);
+			C->SetupAttachment(CabinRoot);
+			C->SetStaticMesh(EllicArenaStyle::CubeMesh());
+			C->SetRelativeLocation(Loc);
+			C->SetRelativeScale3D(SizeCm / 100.0f);
+			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			C->SetGenerateOverlapEvents(false);
+			C->SetCastShadow(false);
+			C->SetMobility(EComponentMobility::Movable);
+			C->RegisterComponent();
+			if (Mat)
+			{
+				C->SetMaterial(0, Mat);
+			}
+			CabinParts.Add(C);
+			return C;
+		};
+
+		const float HX = 70.0f;
+		const float HY = 85.0f;
+		const float TopZ = 67.0f;
+		const float BotZ = -67.0f;
+		// Cage frame.
+		for (int32 sx = -1; sx <= 1; sx += 2)
+		{
+			for (int32 sy = -1; sy <= 1; sy += 2)
+			{
+				AddBox(FVector(sx * HX, sy * HY, 0.0f), FVector(6.0f, 6.0f, 140.0f), CabinMatFrame);
+			}
+			AddBox(FVector(sx * HX, 0.0f, TopZ), FVector(6.0f, HY * 2.0f + 6.0f, 6.0f), CabinMatFrame);
+			AddBox(FVector(sx * HX, 0.0f, BotZ), FVector(6.0f, HY * 2.0f + 6.0f, 6.0f), CabinMatFrame);
+		}
+		for (int32 sy = -1; sy <= 1; sy += 2)
+		{
+			AddBox(FVector(0.0f, sy * HY, TopZ), FVector(HX * 2.0f + 6.0f, 6.0f, 6.0f), CabinMatFrame);
+			AddBox(FVector(0.0f, sy * HY, BotZ), FVector(HX * 2.0f + 6.0f, 6.0f, 6.0f), CabinMatFrame);
+		}
+		AddBox(FVector(-HX - 2.0f, 0.0f, 30.0f), FVector(5.0f, HY * 2.0f - 8.0f, 4.0f), MatAccent);
+		// Front dashboard below eye level with glowing screens and indicator lights.
+		AddBox(FVector(HX - 8.0f, 0.0f, -45.0f), FVector(8.0f, 150.0f, 34.0f), CabinMatPanel);
+		AddBox(FVector(HX - 13.0f, 0.0f, -27.0f), FVector(10.0f, 154.0f, 4.0f), MatAccent);
+		AddBox(FVector(HX - 13.0f, -48.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatCyan);
+		AddBox(FVector(HX - 13.0f, 0.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatGreen);
+		AddBox(FVector(HX - 13.0f, 48.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatAmber);
+		for (int32 i = -3; i <= 3; ++i)
+		{
+			UMaterialInstanceDynamic* DotMat = (i % 3 == 0) ? MatRed : ((i % 3 == 1) ? CabinMatAmber : CabinMatGreen);
+			AddBox(FVector(HX - 13.0f, static_cast<float>(i) * 17.0f, -31.0f), FVector(2.0f, 5.0f, 5.0f), DotMat);
+		}
+		// Side consoles with colored strips.
+		for (int32 sy = -1; sy <= 1; sy += 2)
+		{
+			AddBox(FVector(0.0f, sy * (HY - 9.0f), -34.0f), FVector(104.0f, 10.0f, 14.0f), CabinMatFrame);
+			AddBox(FVector(0.0f, sy * (HY - 15.0f), -34.0f), FVector(74.0f, 2.0f, 4.0f), sy < 0 ? CabinMatCyan : CabinMatAmber);
+		}
+		// Overhead status lights.
+		AddBox(FVector(36.0f, 0.0f, TopZ - 4.0f), FVector(36.0f, 84.0f, 4.0f), CabinMatPanel);
+		AddBox(FVector(32.0f, -22.0f, TopZ - 7.0f), FVector(4.0f, 10.0f, 3.0f), CabinMatGreen);
+		AddBox(FVector(32.0f, 0.0f, TopZ - 7.0f), FVector(4.0f, 10.0f, 3.0f), CabinMatAmber);
+		AddBox(FVector(32.0f, 22.0f, TopZ - 7.0f), FVector(4.0f, 10.0f, 3.0f), MatRed);
+
+		// Capture the offset relative to the right controller. Cabin origin = eye level at creation;
+		// afterwards only the right controller transform drives it, so turning the head does not move it.
+		CabinOffsetInRightController = RightT.InverseTransformPosition(EyeLoc);
+		CabinYawOffset = CameraComp->GetComponentRotation().Yaw - RightT.Rotator().Yaw;
+		bCabinCreated = true;
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: local cabin created at eye level (eye %.0f,%.0f,%.0f; right %.0f,%.0f,%.0f; yaw offset %.1f)"),
+			EyeLoc.X, EyeLoc.Y, EyeLoc.Z, RightT.GetLocation().X, RightT.GetLocation().Y, RightT.GetLocation().Z, CabinYawOffset);
+	}
+	if (bCabinCreated && CabinRoot && RightComp)
+	{
+		const FTransform RightT = RightComp->GetComponentTransform();
+		const FVector Loc = RightT.TransformPosition(CabinOffsetInRightController);
+		const float Yaw = RightT.Rotator().Yaw + CabinYawOffset;
+		CabinRoot->SetWorldLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+	}
+}
+
+void AEllicArenaPlayerController::UpdateLocalLaser(const FVector& AimStart, const FVector& AimDir, bool bPlaying)
+{
+	if (!LaserSightMesh)
+	{
+		return;
+	}
+	if (!bPlaying || AimDir.IsNearlyZero())
+	{
+		LaserSightMesh->SetVisibility(false);
+		return;
+	}
+	const FVector Dir = AimDir.GetSafeNormal();
+	const FVector Start = AimStart + Dir * 18.0f;
+	const float MaxLen = 3500.0f;
+	FVector End = AimStart + Dir * MaxLen;
+	if (Dir.Z < -0.01f)
+	{
+		const float T = (2.0f - AimStart.Z) / Dir.Z;
+		if (T > 15.0f && T < MaxLen)
+		{
+			End = AimStart + Dir * T;
+		}
+	}
+	UpdateRay(LaserSightMesh, Start, End, 1.1f);
+}
+
 void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGameState* GS, float DeltaSeconds)
 {
 	if (!P || !GS)
@@ -557,6 +755,7 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	}
 
 	const bool bPlaying = (GS->Phase == EEllicArenaPhase::Playing);
+	UpdateLocalCabin(P);
 	if (!bPawnInputInitialized)
 	{
 		P->DisableInput(this);
@@ -754,6 +953,10 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	USceneComponent* AimSource = FindClientLeftAimSource(P);
 	const FVector AimStart = AimSource ? AimSource->GetComponentLocation() : P->GetActorLocation();
 	const FVector AimDir = AimSource ? AimSource->GetForwardVector() : FVector::ForwardVector;
+	USceneComponent* GunSource = FindClientGunSource(P);
+	const FVector GunStart = GunSource ? GunSource->GetComponentLocation() : AimStart;
+	const FVector GunDir = GunSource ? GunSource->GetForwardVector() : AimDir;
+	UpdateLocalLaser(GunStart, GunDir, bPlaying);
 
 	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
 	const bool bLeftDown = IsLeftTriggerDown();
@@ -857,6 +1060,22 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 			bCalibrating = true;
 			bCalibValid = false;
 			UE_LOG(LogTemp, Log, TEXT("EllicArena: calibration started (left trigger)"));
+		}
+		else if (bPlaying)
+		{
+			// Left controller only: trigger fires during the match (right controller is strapped to ELLIC).
+			const int32 Ammo = ReadLocalAmmo(P);
+			if (Ammo > 0)
+			{
+				SetLocalAmmo(P, Ammo - 1);
+				// Fire along the gun (same transform the VRPawn blueprint uses for ServerFire).
+				ServerEllicFire(GunStart, GunDir);
+				UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger FIRE ammo %d -> %d"), Ammo, Ammo - 1);
+			}
+			else
+			{
+				UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger FIRE ignored - no ammo"));
+			}
 		}
 	}
 	else if (!bLeftDown && bPrevLeftTrigger)
@@ -1041,10 +1260,14 @@ void AEllicArenaPlayerController::UpdateHostStatus(AEllicArenaGameState* GS, flo
 		ServerStatusWidget = CreateWidget<UEllicServerStatusWidget>(this, UEllicServerStatusWidget::StaticClass());
 		if (ServerStatusWidget)
 		{
+			ServerStatusWidget->SetController(this);
 			ServerStatusWidget->AddToViewport(100);
 			ServerStatusWidget->SetAnchorsInViewport(FAnchors(0.0f, 0.0f, 1.0f, 1.0f));
 			ServerStatusWidget->SetAlignmentInViewport(FVector2D(0.0f, 0.0f));
 			ServerStatusWidget->SetVisibility(ESlateVisibility::Visible);
+			bShowMouseCursor = true;
+			FInputModeGameAndUI InputMode;
+			SetInputMode(InputMode);
 			UE_LOG(LogTemp, Log, TEXT("EllicArena: server status widget created (netmode=%d, gs=%d)"), static_cast<int32>(GetNetMode()), GS ? 1 : 0);
 		}
 		else
@@ -1137,6 +1360,37 @@ void AEllicArenaPlayerController::RequestSetArenaCenter(const FVector& Center)
 void AEllicArenaPlayerController::RequestSetArenaCenterFromLeftHand(const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection)
 {
 	ServerSetArenaCenterFromHand(FallbackCenter, bFallbackValid, AimDirection);
+}
+
+void AEllicArenaPlayerController::RequestServerStartMatch()
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->HandleServerStartMatch();
+	}
+}
+
+void AEllicArenaPlayerController::RequestServerStopMatch()
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->HandleServerStopMatch();
+	}
+}
+
+bool AEllicArenaPlayerController::ServerEllicFire_Validate(FVector Origin, FVector Direction)
+{
+	return FMath::IsFinite(Origin.X) && FMath::IsFinite(Origin.Y) && FMath::IsFinite(Origin.Z)
+		&& FMath::IsFinite(Direction.X) && FMath::IsFinite(Direction.Y) && FMath::IsFinite(Direction.Z)
+		&& Direction.SizeSquared() <= 4.0f;
+}
+
+void AEllicArenaPlayerController::ServerEllicFire_Implementation(FVector Origin, FVector Direction)
+{
+	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
+	{
+		GM->HandlePlayerFire(this, Origin, Direction);
+	}
 }
 
 bool AEllicArenaPlayerController::ServerSelectSide_Validate(EEllicSide Side)

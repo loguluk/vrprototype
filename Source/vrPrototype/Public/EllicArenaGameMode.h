@@ -32,6 +32,12 @@ public:
 	void HandleSetArenaCenterFromHand(APlayerController* PC, const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection);
 	void DebugSpawnTestShot(APlayerController* PC);
 
+	/** Server UI controls: start/stop the match from the PC server screen. */
+	void HandleServerStartMatch();
+	void HandleServerStopMatch();
+	/** Left-controller fire from a client: spawns the arena projectile on the server from the client's left-hand aim. */
+	void HandlePlayerFire(APlayerController* PC, const FVector& Origin, const FVector& Direction);
+
 private:
 	AEllicArenaGameState* GetArenaGS() const;
 	APlayerController* GetSlotPC(int32 Slot) const;
@@ -53,7 +59,9 @@ private:
 	void FreezeWanderers(bool bFreeze);
 	void ClearProjectiles();
 	void SpawnServerSpectator();
+	void SpawnServerBackdrop();
 	void PlaceServerSpectatorAt(const FVector& Center);
+	void UpdateServerSpectatorFly(float DeltaSeconds);
 	bool ComputeServerHandFloorPoint(AEllicArenaPlayerController* APC, APawn* Pawn, const FVector& AimDirection, FVector& OutPoint) const;
 	void ConfigureAllPlayerAvatars();
 	void UpdateServerAvatarPoses();
@@ -77,7 +85,15 @@ private:
 	TObjectPtr<AActor> ServerSpectator;
 
 	UPROPERTY()
+	TObjectPtr<AActor> ServerBackdrop;
+
+	UPROPERTY()
 	TSubclassOf<APawn> VRPawnClass;
+
+	// Server spectator fly camera (active only while a match is running).
+	bool bServerCamFlyInitialized = false;
+	float ServerCamYaw = 0.0f;
+	float ServerCamPitch = 0.0f;
 
 	UPROPERTY()
 	TArray<TObjectPtr<AEllicWanderer>> Wanderers;

@@ -335,6 +335,28 @@ private:
 	bool bPreviewValid = true;
 };
 
+/** Server-only opaque backdrop: large dark-blue room around the arena so the server
+ *  spectator view is never a black void. Never spawned on headset clients, so passthrough stays visible. */
+UCLASS()
+class VRPROTOTYPE_API AEllicServerBackdrop : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AEllicServerBackdrop();
+
+	virtual void BeginPlay() override;
+
+private:
+	void AddBox(const FVector& Center, const FVector& Size, const FLinearColor& Color);
+
+	UPROPERTY()
+	TObjectPtr<USceneComponent> Root;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> Parts;
+};
+
 /** Local-only short-lived tracer beam so every player sees shots (including the opponent's). */
 UCLASS()
 class VRPROTOTYPE_API AEllicTracerBeam : public AActor

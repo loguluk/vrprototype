@@ -110,11 +110,18 @@ class VRPROTOTYPE_API UEllicServerStatusWidget : public UUserWidget
 
 public:
 	void Refresh(AEllicArenaGameState* GS, float DeltaSeconds);
+	void SetController(AEllicArenaPlayerController* InPC);
 
 protected:
 	virtual void NativeOnInitialized() override;
 
 private:
+	UFUNCTION()
+	void OnStartClicked();
+
+	UFUNCTION()
+	void OnStopClicked();
+
 	UPROPERTY()
 	TObjectPtr<UTextBlock> PhaseText;
 
@@ -126,4 +133,15 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> ConnectionText;
+
+	UPROPERTY()
+	TObjectPtr<UButton> StartButton;
+
+	UPROPERTY()
+	TObjectPtr<UButton> StopButton;
+
+	UPROPERTY()
+	TObjectPtr<UTextBlock> ControlHintText;
+
+	TWeakObjectPtr<AEllicArenaPlayerController> OwnerPC;
 };

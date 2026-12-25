@@ -9,6 +9,8 @@
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
+#include "InputCoreTypes.h"
+#include "GameFramework/PlayerController.h"
 #include "OnlineSubsystem.h"
 #include "Interfaces/OnlineSessionInterface.h"
 #include "Interfaces/OnlineIdentityInterface.h"
@@ -190,6 +192,7 @@ void AEllicArenaGameMode::BeginPlay()
 	if (GetNetMode() != NM_Client)
 	{
 		SpawnServerSpectator();
+		SpawnServerBackdrop();
 	}
 }
 
@@ -227,8 +230,24 @@ void AEllicArenaGameMode::SpawnServerSpectator()
 	}
 }
 
+void AEllicArenaGameMode::SpawnServerBackdrop()
+{
+	if (ServerBackdrop || !GetWorld() || GetNetMode() == NM_Client)
+	{
+		return;
+	}
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	ServerBackdrop = GetWorld()->SpawnActor<AEllicServerBackdrop>(AEllicServerBackdrop::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+	if (ServerBackdrop)
+	{
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: server backdrop spawned"));
+	}
+}
+
 void AEllicArenaGameMode::PlaceServerSpectatorAt(const FVector& Center)
 {
+	bServerCamFlyInitialized = false;
 	if (!IsValid(ServerSpectator))
 	{
 		return;
@@ -237,6 +256,64 @@ void AEllicArenaGameMode::PlaceServerSpectatorAt(const FVector& Center)
 	const FVector Loc(C.X - 1500.0f, C.Y, 420.0f);
 	const FVector Target(C.X, C.Y, 80.0f);
 	ServerSpectator->SetActorLocationAndRotation(Loc, (Target - Loc).Rotation(), false, nullptr, ETeleportType::TeleportPhysics);
+}
+
+void AEllicArenaGameMode::UpdateServerSpectatorFly(float DeltaSeconds)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	ACameraActor* Cam = Cast<ACameraActor>(ServerSpectator.Get());
+	if (!GS || !Cam)
+	{
+		return;
+	}
+	if (GS->Phase != EEllicArenaPhase::Playing)
+	{
+		// Outside the match the server camera is the fixed overview of the arena centre.
+		PlaceServerSpectatorAt(GS->ArenaCenter);
+		return;
+	}
+	if (!bServerCamFlyInitialized)
+	{
+		bServerCamFlyInitialized = true;
+		const FRotator R = Cam->GetActorRotation();
+		ServerCamYaw = R.Yaw;
+		ServerCamPitch = FMath::Clamp(R.Pitch, -80.0f, 80.0f);
+	}
+	if (!IsValid(HostPC))
+	{
+		// Even without a host controller, keep the camera level (no roll).
+		Cam->SetActorRotation(FRotator(ServerCamPitch, ServerCamYaw, 0.0f));
+		return;
+	}
+	if (HostPC->IsInputKeyDown(EKeys::R))
+	{
+		PlaceServerSpectatorAt(GS->ArenaCenter);
+		return;
+	}
+	float Fwd = 0.0f, Right = 0.0f, Up = 0.0f, YawDelta = 0.0f, PitchDelta = 0.0f;
+	if (HostPC->IsInputKeyDown(EKeys::W)) { Fwd += 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::S)) { Fwd -= 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::D)) { Right += 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::A)) { Right -= 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::E) || HostPC->IsInputKeyDown(EKeys::SpaceBar)) { Up += 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::Q) || HostPC->IsInputKeyDown(EKeys::LeftControl)) { Up -= 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::Left)) { YawDelta -= 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::Right)) { YawDelta += 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::Up)) { PitchDelta += 1.0f; }
+	if (HostPC->IsInputKeyDown(EKeys::Down)) { PitchDelta -= 1.0f; }
+	ServerCamYaw += YawDelta * 95.0f * DeltaSeconds;
+	ServerCamPitch = FMath::Clamp(ServerCamPitch + PitchDelta * 75.0f * DeltaSeconds, -85.0f, 85.0f);
+	const FRotator Rot(ServerCamPitch, ServerCamYaw, 0.0f);
+	Cam->SetActorRotation(Rot);
+	const FVector Forward = Rot.Vector();
+	const FVector RightVec = FRotationMatrix(FRotator(0.0f, ServerCamYaw, 0.0f)).GetScaledAxis(EAxis::Y);
+	FVector Move = Forward * Fwd + RightVec * Right + FVector::UpVector * Up;
+	if (!Move.IsNearlyZero())
+	{
+		Move = Move.GetClampedToMaxSize(1.0f);
+		const float Speed = HostPC->IsInputKeyDown(EKeys::LeftShift) ? 3600.0f : 1200.0f;
+		Cam->SetActorLocation(Cam->GetActorLocation() + Move * Speed * DeltaSeconds, false, nullptr, ETeleportType::TeleportPhysics);
+	}
 }
 
 void AEllicArenaGameMode::PostLogin(APlayerController* NewPlayer)
@@ -349,6 +426,7 @@ void AEllicArenaGameMode::ResetToWaiting(bool bRebuildGiftsNow)
 	DeactivateWanderers();
 	ClearProjectiles();
 	PlacePlayersAtSpawns();
+	PlaceServerSpectatorAt(GS->ArenaCenter);
 	if (bRebuildGiftsNow)
 	{
 		RebuildGifts();
@@ -592,6 +670,118 @@ void AEllicArenaGameMode::HandleRestartMatch(APlayerController* PC)
 	BeginMatch();
 }
 
+void AEllicArenaGameMode::HandleServerStartMatch()
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	if (GS->Phase == EEllicArenaPhase::Playing)
+	{
+		return;
+	}
+	const bool bHas0 = Slot0PC != nullptr;
+	const bool bHas1 = Slot1PC != nullptr;
+	if (!bHas0 && !bHas1)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicArena: server UI start rejected - no players connected"));
+		return;
+	}
+	GS->bSlot0Connected = bHas0;
+	GS->bSlot1Connected = bHas1;
+
+	EEllicSide S0 = GS->Side0;
+	EEllicSide S1 = GS->Side1;
+	if (S0 == EEllicSide::None && S1 == EEllicSide::None)
+	{
+		S0 = bHas1 ? EEllicSide::Robots : EEllicSide::Sharks;
+		S1 = (S0 == EEllicSide::Sharks) ? EEllicSide::Robots : EEllicSide::Sharks;
+	}
+	else if (S0 == EEllicSide::None)
+	{
+		S0 = (S1 == EEllicSide::Sharks) ? EEllicSide::Robots : EEllicSide::Sharks;
+	}
+	else if (S1 == EEllicSide::None || S1 == S0)
+	{
+		S1 = (S0 == EEllicSide::Sharks) ? EEllicSide::Robots : EEllicSide::Sharks;
+	}
+	GS->Side0 = S0;
+	GS->Side1 = S1;
+	GS->ForceNetUpdate();
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: server UI start match (slot0=%d slot1=%d, sides %d/%d)"),
+		bHas0 ? 1 : 0, bHas1 ? 1 : 0, static_cast<int32>(S0), static_cast<int32>(S1));
+	BeginMatch();
+}
+
+void AEllicArenaGameMode::HandleServerStopMatch()
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: server UI stop match (was phase %d)"), static_cast<int32>(GS->Phase));
+	ResetToWaiting(true);
+	PlaceServerSpectatorAt(GS->ArenaCenter);
+}
+
+void AEllicArenaGameMode::HandlePlayerFire(APlayerController* PC, const FVector& Origin, const FVector& Direction)
+{
+	AEllicArenaGameState* GS = GetArenaGS();
+	UWorld* World = GetWorld();
+	if (!GS || !World || !PC || GS->Phase != EEllicArenaPhase::Playing)
+	{
+		return;
+	}
+	const int32 Slot = FindSlot(PC);
+	if (Slot < 0)
+	{
+		return;
+	}
+	APawn* P = PC->GetPawn();
+	FVector Start = Origin;
+	FVector Dir = Direction.GetSafeNormal();
+	if (Dir.IsNearlyZero() || !FMath::IsFinite(Start.X) || !FMath::IsFinite(Start.Y) || !FMath::IsFinite(Start.Z))
+	{
+		return;
+	}
+	// Sanity clamp: the muzzle must be near the shooting player (or the arena spawn point).
+	const FVector PlayerRef = P ? P->GetActorLocation() : GS->GetSpawnLocation(Slot);
+	if (FVector::DistSquared(Start, PlayerRef) > FMath::Square(800.0f))
+	{
+		Start = PlayerRef + FVector(0.0f, 0.0f, 120.0f);
+	}
+	UClass* ProjClass = LoadClass<AActor>(nullptr, TEXT("/Game/VRTemplate/Blueprints/Projectile.Projectile_C"));
+	if (!ProjClass)
+	{
+		return;
+	}
+	const FVector SpawnLoc = Start + Dir * 45.0f;
+	FActorSpawnParameters Params;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	Params.Owner = P ? static_cast<AActor*>(P) : static_cast<AActor*>(PC);
+	Params.Instigator = P;
+	AActor* Proj = World->SpawnActor<AActor>(ProjClass, SpawnLoc, Dir.Rotation(), Params);
+	if (Proj)
+	{
+		if (P)
+		{
+			Proj->SetOwner(P);
+		}
+		Proj->SetInstigator(P);
+		if (UProjectileMovementComponent* Move = Proj->FindComponentByClass<UProjectileMovementComponent>())
+		{
+			Move->InitialSpeed = 3200.0f;
+			Move->MaxSpeed = 3200.0f;
+			Move->Velocity = Dir * 3200.0f;
+			Move->UpdateComponentVelocity();
+			Move->Activate(true);
+		}
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: player fire slot=%d from (%.0f,%.0f,%.0f) dir (%.2f,%.2f,%.2f)"), Slot, Start.X, Start.Y, Start.Z, Dir.X, Dir.Y, Dir.Z);
+	}
+}
+
 void AEllicArenaGameMode::BeginMatch()
 {
 	AEllicArenaGameState* GS = GetArenaGS();
@@ -609,6 +799,7 @@ void AEllicArenaGameMode::BeginMatch()
 
 	ClearProjectiles();
 	PlacePlayersAtSpawns();
+	PlaceServerSpectatorAt(GS->ArenaCenter);
 	SpawnWanderersIfNeeded();
 	ActivateWanderers();
 	RebuildGifts();
@@ -1254,5 +1445,6 @@ void AEllicArenaGameMode::Tick(float DeltaSeconds)
 			FinishMatch();
 		}
 	}
+	UpdateServerSpectatorFly(DeltaSeconds);
 	UpdateProjectiles(DeltaSeconds);
 }

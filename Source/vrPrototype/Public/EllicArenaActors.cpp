@@ -1121,6 +1121,61 @@ void AEllicArenaVisuals::SpawnBurst(const FVector& Location, const FLinearColor&
 }
 
 // ---------------------------------------------------------------------------
+// AEllicServerBackdrop
+// ---------------------------------------------------------------------------
+
+AEllicServerBackdrop::AEllicServerBackdrop()
+{
+	PrimaryActorTick.bCanEverTick = false;
+	bReplicates = false;
+
+	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+	RootComponent = Root;
+}
+
+void AEllicServerBackdrop::AddBox(const FVector& Center, const FVector& Size, const FLinearColor& Color)
+{
+	UStaticMeshComponent* Comp = NewObject<UStaticMeshComponent>(this);
+	Comp->SetupAttachment(Root);
+	Comp->SetStaticMesh(EllicArenaStyle::CubeMesh());
+	Comp->SetRelativeLocation(Center);
+	Comp->SetRelativeScale3D(Size / 100.0f);
+	Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Comp->SetGenerateOverlapEvents(false);
+	Comp->SetCastShadow(false);
+	Comp->SetMobility(EComponentMobility::Movable);
+	Comp->RegisterComponent();
+	if (UMaterialInstanceDynamic* Mat = EllicArenaStyle::MakeColorMID(this, Color))
+	{
+		Comp->SetMaterial(0, Mat);
+	}
+	Parts.Add(Comp);
+}
+
+void AEllicServerBackdrop::BeginPlay()
+{
+	Super::BeginPlay();
+	const FVector C = EllicArenaConst::DefaultCenter();
+	const float R = 35000.0f;
+	const float H = 9000.0f;
+	// Unlit dark-blue room: floor, four walls and ceiling with slightly different shades for depth.
+	AddBox(FVector(C.X, C.Y, -12.0f), FVector(R * 2.0f, R * 2.0f, 24.0f), FLinearColor(0.060f, 0.085f, 0.135f, 1.0f));
+	AddBox(FVector(C.X + R, C.Y, H * 0.5f - 12.0f), FVector(24.0f, R * 2.0f, H), FLinearColor(0.032f, 0.052f, 0.095f, 1.0f));
+	AddBox(FVector(C.X - R, C.Y, H * 0.5f - 12.0f), FVector(24.0f, R * 2.0f, H), FLinearColor(0.032f, 0.052f, 0.095f, 1.0f));
+	AddBox(FVector(C.X, C.Y + R, H * 0.5f - 12.0f), FVector(R * 2.0f, 24.0f, H), FLinearColor(0.026f, 0.044f, 0.082f, 1.0f));
+	AddBox(FVector(C.X, C.Y - R, H * 0.5f - 12.0f), FVector(R * 2.0f, 24.0f, H), FLinearColor(0.026f, 0.044f, 0.082f, 1.0f));
+	AddBox(FVector(C.X, C.Y, H - 12.0f), FVector(R * 2.0f, R * 2.0f, 24.0f), FLinearColor(0.015f, 0.026f, 0.052f, 1.0f));
+	// Floor grid lines so camera movement is easy to read.
+	const FLinearColor Grid(0.10f, 0.16f, 0.25f, 1.0f);
+	for (int32 i = -3; i <= 3; ++i)
+	{
+		const float Off = static_cast<float>(i) * 2000.0f;
+		AddBox(FVector(C.X + Off, C.Y, 0.5f), FVector(12.0f, 14000.0f, 1.0f), Grid);
+		AddBox(FVector(C.X, C.Y + Off, 0.5f), FVector(14000.0f, 12.0f, 1.0f), Grid);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // AEllicTracerBeam
 // ---------------------------------------------------------------------------
 

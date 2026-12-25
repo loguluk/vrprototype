@@ -38,6 +38,10 @@ public:
 	void RequestSetArenaCenter(const FVector& Center);
 	void RequestSetArenaCenterFromLeftHand(const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection);
 
+	/** PC server UI controls (host controller only). */
+	void RequestServerStartMatch();
+	void RequestServerStopMatch();
+
 	UFUNCTION(Server, Reliable, WithValidation)
 	void ServerSelectSide(EEllicSide Side);
 
@@ -52,6 +56,9 @@ public:
 
 	UFUNCTION(Server, Unreliable)
 	void ServerUpdateLeftPose(FVector HandLocation, FRotator HandRotation, FVector AimLocation, FVector AimDirection, FVector HeadLocation, FRotator HeadRotation);
+
+	UFUNCTION(Server, Reliable, WithValidation)
+	void ServerEllicFire(FVector Origin, FVector Direction);
 
 
 	bool GetServerLeftPose(FVector& OutHandLocation, FVector& OutAimDirection) const;
@@ -84,11 +91,14 @@ private:
 	void DisableOldVrUi(APawn* InPawn);
 	void UpdateLocalClientInput(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);
 	void UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds);
+	void UpdateLocalCabin(APawn* Pawn);
+	void UpdateLocalLaser(const FVector& AimStart, const FVector& AimDir, bool bPlaying);
 	void UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness);
 	USceneComponent* FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const;
 	USceneComponent* FindPawnComponentExact(APawn* InPawn, const TCHAR* ExactName) const;
 	USceneComponent* FindClientLeftAimSource(APawn* InPawn) const;
 	USceneComponent* FindClientLeftHandPositionSource(APawn* InPawn) const;
+	USceneComponent* FindClientGunSource(APawn* InPawn) const;
 	bool IsAnyTriggerDown(const TArray<FKey>& Keys) const;
 	bool IsLeftTriggerDown() const;
 	int32 ReadLocalAmmo(const APawn* InPawn) const;
@@ -111,6 +121,39 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UStaticMeshComponent> LeftRayMesh;
+
+	UPROPERTY()
+	TObjectPtr<UStaticMeshComponent> LaserSightMesh;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> LaserSightMat;
+
+	// Local 3D mech cabin around this player. Attached to the right controller and positioned
+	// at headset/eye level captured at creation; head rotation never moves it.
+	UPROPERTY()
+	TObjectPtr<USceneComponent> CabinRoot;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UStaticMeshComponent>> CabinParts;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> CabinMatFrame;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> CabinMatPanel;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> CabinMatCyan;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> CabinMatGreen;
+
+	UPROPERTY()
+	TObjectPtr<class UMaterialInstanceDynamic> CabinMatAmber;
+
+	FVector CabinOffsetInRightController = FVector::ZeroVector;
+	float CabinYawOffset = 0.0f;
+	bool bCabinCreated = false;
 
 	UPROPERTY()
 	TObjectPtr<UWidgetComponent> OldVrWidgetComp;

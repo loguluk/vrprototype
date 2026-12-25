@@ -547,6 +547,102 @@ void UEllicServerStatusWidget::NativeOnInitialized()
 	UTextBlock* Footer = MakeArenaText(WidgetTree, TEXT("С Новым годом! 2027"), 17, Ice, true);
 	Footer->SetAutoWrapText(false);
 	AddLine(Footer, 0.0f);
+
+	// ---- Right-side server control panel: start/stop the match with the mouse ----
+	UBorder* ControlPanel = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("ControlPanel"));
+	ControlPanel->SetBrushColor(FLinearColor(0.02f, 0.045f, 0.10f, 0.86f));
+	ControlPanel->SetPadding(FMargin(18.0f, 16.0f, 18.0f, 16.0f));
+	ControlPanel->SetHorizontalAlignment(HAlign_Fill);
+	ControlPanel->SetVerticalAlignment(VAlign_Top);
+	if (UCanvasPanelSlot* CtrlSlot = Root->AddChildToCanvas(ControlPanel))
+	{
+		CtrlSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
+		CtrlSlot->SetAlignment(FVector2D(1.0f, 0.0f));
+		CtrlSlot->SetPosition(FVector2D(-18.0f, 18.0f));
+		CtrlSlot->SetSize(FVector2D(400.0f, 500.0f));
+	}
+
+	UVerticalBox* CtrlBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ControlBox"));
+	ControlPanel->SetContent(CtrlBox);
+
+	auto AddCtrlLine = [this, CtrlBox](UTextBlock* T, float BottomPad)
+	{
+		if (UVerticalBoxSlot* S = CtrlBox->AddChildToVerticalBox(T))
+		{
+			S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, BottomPad));
+			S->SetHorizontalAlignment(HAlign_Center);
+			S->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+		}
+	};
+
+	UTextBlock* CtrlTitle = MakeArenaText(WidgetTree, TEXT("УПРАВЛЕНИЕ СЕРВЕРОМ"), 23, Gold, true);
+	CtrlTitle->SetAutoWrapText(false);
+	AddCtrlLine(CtrlTitle, 4.0f);
+
+	UTextBlock* CtrlSub = MakeArenaText(WidgetTree, TEXT("Мышь — кнопки, клавиатура — камера"), 14, Ice, false);
+	CtrlSub->SetAutoWrapText(false);
+	AddCtrlLine(CtrlSub, 14.0f);
+
+	auto AddCtrlButton = [this, CtrlBox](const FString& Label, const FLinearColor& Tint, const FLinearColor& TextColor, TObjectPtr<UButton>& OutButton)
+	{
+		USizeBox* Box = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+		Box->SetHeightOverride(66.0f);
+		UButton* Btn = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass());
+		Btn->SetBackgroundColor(Tint);
+		UTextBlock* Txt = MakeArenaText(WidgetTree, Label, 28, TextColor, true);
+		Txt->SetAutoWrapText(false);
+		Btn->SetContent(Txt);
+		Box->SetContent(Btn);
+		if (UVerticalBoxSlot* S = CtrlBox->AddChildToVerticalBox(Box))
+		{
+			S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 12.0f));
+			S->SetHorizontalAlignment(HAlign_Fill);
+			S->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+		}
+		OutButton = Btn;
+	};
+
+	AddCtrlButton(TEXT("СТАРТ ИГРЫ"), FLinearColor(0.08f, 0.60f, 0.22f, 1.0f), White, StartButton);
+	AddCtrlButton(TEXT("СТОП ИГРЫ"), FLinearColor(0.72f, 0.12f, 0.10f, 1.0f), White, StopButton);
+	if (StartButton)
+	{
+		StartButton->OnClicked.AddDynamic(this, &UEllicServerStatusWidget::OnStartClicked);
+	}
+	if (StopButton)
+	{
+		StopButton->OnClicked.AddDynamic(this, &UEllicServerStatusWidget::OnStopClicked);
+	}
+
+	UTextBlock* CtrlDivider = MakeArenaText(WidgetTree, TEXT("────────────────────────────"), 12, FLinearColor(0.55f, 0.42f, 0.16f, 1.0f), false);
+	CtrlDivider->SetAutoWrapText(false);
+	AddCtrlLine(CtrlDivider, 10.0f);
+
+	ControlHintText = MakeArenaText(WidgetTree,
+		TEXT("Камера во время игры:\nW/A/S/D — движение\nQ/E — вниз/вверх\nСтрелки — обзор\nShift — быстрее\nR — сброс камеры"),
+		15, Soft, false);
+	ControlHintText->SetJustification(ETextJustify::Center);
+	AddCtrlLine(ControlHintText, 0.0f);
+}
+
+void UEllicServerStatusWidget::SetController(AEllicArenaPlayerController* InPC)
+{
+	OwnerPC = InPC;
+}
+
+void UEllicServerStatusWidget::OnStartClicked()
+{
+	if (AEllicArenaPlayerController* PC = OwnerPC.Get())
+	{
+		PC->RequestServerStartMatch();
+	}
+}
+
+void UEllicServerStatusWidget::OnStopClicked()
+{
+	if (AEllicArenaPlayerController* PC = OwnerPC.Get())
+	{
+		PC->RequestServerStopMatch();
+	}
 }
 
 void UEllicServerStatusWidget::Refresh(AEllicArenaGameState* GS, float DeltaSeconds)
@@ -554,6 +650,19 @@ void UEllicServerStatusWidget::Refresh(AEllicArenaGameState* GS, float DeltaSeco
 	if (!GS)
 	{
 		return;
+	}
+	if (!OwnerPC.IsValid())
+	{
+		OwnerPC = Cast<AEllicArenaPlayerController>(GetOwningPlayer());
+	}
+	if (StartButton)
+	{
+		const bool bCanStart = GS->NumConnectedPlayers() > 0 && GS->Phase != EEllicArenaPhase::Playing;
+		StartButton->SetIsEnabled(bCanStart);
+	}
+	if (StopButton)
+	{
+		StopButton->SetIsEnabled(GS->Phase == EEllicArenaPhase::Playing || GS->Phase == EEllicArenaPhase::SideSelect || GS->Phase == EEllicArenaPhase::Finished);
 	}
 
 	if (ConnectionText)
