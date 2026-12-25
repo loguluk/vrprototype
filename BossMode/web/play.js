@@ -2,7 +2,10 @@
   'use strict';
   const B = window.Boss;
   const $ = id => document.getElementById(id);
-  let pid = localStorage.getItem('ellic_boss_pid') || null;
+  // ?slot=N — необязательный слот для нескольких тестовых вкладок на одном браузере (телефону не нужен)
+  const SLOT = (new URLSearchParams(location.search).get('slot') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
+  const PID_KEY = 'ellic_boss_pid' + (SLOT ? '_' + SLOT : '');
+  let pid = localStorage.getItem(PID_KEY) || null;
   let state = null, meta = { avatars: [], heroes: [] }, joined = false;
   let pollTimer = null, pollBusy = false, lastEventId = 0;
   let noticeMsg = '', noticeOk = false, noticeUntil = 0;
@@ -52,7 +55,7 @@
       if (pid) body.pid = pid;
       const r = await B.postJSON('/api/join', body);
       if (!r.ok) throw new Error('join');
-      pid = r.pid; localStorage.setItem('ellic_boss_pid', pid);
+      pid = r.pid; localStorage.setItem(PID_KEY, pid);
       state = r.state; meta = state.meta || meta; joined = true;
       buildStaticUI();
       applyState();
@@ -72,7 +75,7 @@
     try {
       const r = await B.getJSON('/api/poll?pid=' + encodeURIComponent(pid));
       if (!r.ok) {
-        if (r.error === 'profile_not_found') { pid = null; joined = false; localStorage.removeItem('ellic_boss_pid'); pollBusy = false; return boot(); }
+        if (r.error === 'profile_not_found') { pid = null; joined = false; localStorage.removeItem(PID_KEY); pollBusy = false; return boot(); }
       } else {
         state = r.state; meta = state.meta || meta;
         $('conn').textContent = 'На связи';
