@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ELLIC · Экран зала и панель оператора</title>
+<link rel="stylesheet" href="/static/style.css">
+<script>window.OP_KEY = "__OP_KEY__";</script>
+</head>
+<body>
+<div id="hallApp">
+  <div id="qrHeader">
+    <div class="qrCard">
+      <img id="qrWifi" alt="QR Wi-Fi">
+      <span class="expand" data-expand="wifi">Развернуть</span>
+      <div>
+        <div class="qrTitle">1. Подключись к Wi-Fi</div>
+        <div class="qrSub" id="wifiText"></div>
+        <div class="qrSub" id="wifiPass"></div>
+      </div>
+    </div>
+    <div class="qrCard">
+      <img id="qrGame" alt="QR игры">
+      <span class="expand" data-expand="game">Развернуть</span>
+      <div>
+        <div class="qrTitle">2. Открой игру</div>
+        <div class="qrSub" id="gameUrlText"></div>
+        <div class="qrSub">Наведи камеру и нажми ссылку</div>
+      </div>
+    </div>
+    <div id="hallStatus">
+      <div class="stTitle" id="hallTitle">Подключение…</div>
+      <div class="qrInstructions" id="hallSub"></div>
+      <div class="qrInstructions">Открой камеру → 1. Подключись к Wi-Fi → 2. Открой игру → Выбери персонажа и роль</div>
+      <div id="hallNotice" class="hidden" style="background:rgba(120,53,15,.8);border:1px solid #f59e0b;color:#fde68a;padding:6px 10px;border-radius:10px;font-weight:700;margin-top:4px"></div>
+    </div>
+    <button id="opToggle" class="ghost" style="align-self:flex-start;margin-left:auto">Скрыть панель</button>
+  </div>
+  <div id="hallBody">
+    <div id="hallMain">
+      <div id="lobbyArea"></div>
+      <div id="battleArea">
+        <div id="battleTop"></div>
+        <div id="hallCanvasWrap">
+          <canvas id="hallCanvas"></canvas>
+          <div id="hallAlert"></div>
+        </div>
+        <div id="battleBottom">
+          <div id="hallFeed"></div>
+        </div>
+      </div>
+      <div id="resultsOverlay"></div>
+    </div>
+    <aside id="opPanel">
+      <div id="opMsg" class="msg hidden" style="margin-bottom:8px"></div>
+      <div id="opDynamic"></div>
+    </aside>
+  </div>
+</div>
+<div id="qrFull">
+  <img id="qrFullImg" alt="QR">
+  <div class="t" id="qrFullTitle"></div>
+  <div class="s" id="qrFullSub"></div>
+  <div class="small muted">Нажмите в любом месте, чтобы закрыть</div>
+</div>
+<script src="/static/common.js"></script>
+<script src="/static/hall.js"></script>
+</body>
+</html>

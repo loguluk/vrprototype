@@ -24,3 +24,9 @@
 Thumbs.db
 .DS_Store
 *.log
+# BossMode runtime files
+/BossMode/boss_config.json
+/BossMode/uploads/
+/BossMode/__pycache__/
+/BossMode/tests/__pycache__/
+

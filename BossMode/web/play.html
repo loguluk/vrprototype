@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>ELLIC · Босс против зала</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <span class="title">ELLIC · Босс против зала</span>
+    <span id="conn" class="small muted"></span>
+  </div>
+  <div id="screen">
+    <!-- ЛОББИ / ПРОФИЛЬ / РОЛИ -->
+    <section id="lobbyScreen" class="screen active">
+      <div id="lobbyInner">
+        <div>
+          <div class="brand">Выбери персонажа и роль</div>
+          <div class="sub" id="lobbyPhaseText">Подключение…</div>
+        </div>
+        <div id="lobbyNotice" class="msg hidden"></div>
+        <div class="card" id="profileCard">
+          <div class="profile-preview">
+            <span id="myAvatarBig"></span>
+            <div class="grow">
+              <div class="small muted">Позывной</div>
+              <input id="nameInput" maxlength="18" style="width:100%">
+            </div>
+            <div class="small muted" id="myNum"></div>
+          </div>
+          <div style="height:10px"></div>
+          <div class="small muted">Аватар</div>
+          <div class="grid-avatars" id="avatarGrid"></div>
+          <div class="row" style="margin-top:8px">
+            <input type="file" id="avatarFile" accept="image/*" style="display:none">
+            <button id="btnUpload" class="blue">Загрузить своё</button>
+            <button id="btnStd" class="ghost">Вернуть стандартный</button>
+            <span id="avatarMsg" class="small muted"></span>
+          </div>
+          <div id="cropBox" class="hidden card" style="margin-top:8px;background:#0c1526">
+            <div class="small" style="color:#fde68a">Предпросмотр: картинка появится на экране зала и у других участников. На сервер уйдёт только миниатюра 256×256 без метаданных.</div>
+            <div class="row" style="margin-top:8px;align-items:flex-start">
+              <canvas id="cropCanvas" width="160" height="160" style="border-radius:50%;background:#111;flex:0 0 auto"></canvas>
+              <div class="col grow">
+                <label class="small muted">Масштаб <input id="cropZoom" type="range" min="1" max="3" step="0.05" value="1" style="width:100%"></label>
+                <label class="small muted">Сдвиг по X <input id="cropX" type="range" min="-50" max="50" value="0" style="width:100%"></label>
+                <label class="small muted">Сдвиг по Y <input id="cropY" type="range" min="-8" max="8" value="0" style="width:100%"></label>
+                <div class="row">
+                  <button id="cropConfirm" class="primary">Подтвердить</button>
+                  <button id="cropCancel" class="ghost">Отмена</button>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div style="height:10px"></div>
+          <div class="small muted">Персонаж (характеристики одинаковые, отличается оформление)</div>
+          <div class="heroes" id="heroGrid"></div>
+        </div>
+        <div class="card" id="roleCard">
+          <div class="row" style="justify-content:space-between">
+            <div class="small muted">Роль в раунде</div>
+            <button id="btnLeaveRole" class="ghost small hidden">Освободить место</button>
+          </div>
+          <div id="roleStatus" class="small" style="margin:4px 0 8px"></div>
+          <div class="roles" id="roleList"></div>
+        </div>
+        <div class="card" id="waitCard">
+          <div class="row">
+            <span id="waitAvatar"></span>
+            <div class="grow">
+              <div style="font-weight:900;font-size:17px" id="waitName"></div>
+              <div class="small muted" id="waitHero"></div>
+            </div>
+            <span id="waitRole" class="chip"></span>
+          </div>
+          <div style="height:8px"></div>
+          <div id="waitGoal" class="small" style="color:#fde68a"></div>
+          <div id="waitJoin" class="small muted" style="margin-top:6px"></div>
+        </div>
+        <div id="lobbyMsg" class="msg hidden"></div>
+        <div class="small muted" style="padding-bottom:16px">Совет: держи телефон горизонтально. Игра полностью в браузере — ничего скачивать не нужно.</div>
+      </div>
+    </section>
+
+    <!-- БОЙ -->
+    <section id="gameView">
+      <canvas id="viewCanvas"></canvas>
+      <div id="hud">
+        <div class="hudTop">
+          <div class="hudSelf" id="hudSelf"></div>
+          <div class="hudMid" id="hudMid"></div>
+          <div class="hudRight" id="hudRight"></div>
+        </div>
+        <div class="crosshair" id="crosshair"></div>
+        <div class="toasts" id="toasts"></div>
+        <div class="alertBanner" id="alertBanner">БРОНЯ ПРОБИТА!</div>
+        <div class="fireHint" id="fireHint" style="display:none"></div>
+        <div class="hudBottomLeft" id="hudBottomLeft"></div>
+        <div class="hudBottomRight" id="hudBottomRight"></div>
+        <div class="overlayCenter" id="pauseOverlay">
+          <div class="title">ПАУЗА</div><div id="pauseReason" class="muted"></div><div class="small muted">Продолжение — по команде оператора</div>
+        </div>
+        <div class="overlayCenter" id="deadOverlay"><div class="title">Вы сбиты</div><div id="deadText" class="muted"></div><div class="small muted">Патроны сохранятся</div></div>
+        <div class="overlayCenter" id="waitRoundOverlay"><div class="title">Бой идёт</div><div class="muted">Вы ждёте следующего раунда. Профиль и роль сохранятся.</div></div>
+      </div>
+      <div id="touchControls">
+        <div id="dpad">
+          <div class="tbtn" id="btnUp" data-act="up">▲</div>
+          <div class="tbtn" id="btnLeft" data-act="left">⟲</div>
+          <div class="tbtn" id="btnRight" data-act="right">⟳</div>
+          <div class="tbtn" id="btnDown" data-act="down">▼</div>
+        </div>
+        <div id="turretTurn" class="hidden">
+          <div class="tbtn" id="tLeft">⟲</div>
+          <div class="tbtn" id="tRight">⟳</div>
+        </div>
+        <div id="aimDragHint" class="hidden">Веди пальцем по экрану — поворот турели</div>
+        <div id="btnFire">ОГОНЬ</div>
+      </div>
+    </section>
+
+    <!-- РЕЗУЛЬТАТЫ РАУНДА -->
+    <section id="resultsScreen" class="screen">
+      <div class="resWrap">
+        <div>
+          <div class="resTitle" id="resTitle"></div>
+          <div class="resReason" id="resReason"></div>
+          <div class="resScore" id="resScore" style="margin-top:6px"></div>
+        </div>
+        <div class="card">
+          <div class="small muted" style="margin-bottom:6px">Личный рейтинг участников раунда</div>
+          <table class="resTable" id="resTable"></table>
+        </div>
+        <div class="card" id="resNext"></div>
+        <div class="small muted" style="padding-bottom:16px">Ждём решения оператора. Следующий раунд начнётся автоматически, профиль и подключение сохраняются.</div>
+      </div>
+    </section>
+
+    <div class="overlayCenter" id="countdownOverlay" style="z-index:60;display:none">
+      <div class="muted" id="cdRound"></div>
+      <div class="big" id="cdNum">3</div>
+      <div class="title" id="cdRole"></div>
+      <div id="cdGoal" style="color:#fde68a;font-size:15px;max-width:620px"></div>
+    </div>
+  </div>
+</div>
+<div id="rotateHint">Поверни телефон горизонтально для удобного управления</div>
+<script src="/static/common.js"></script>
+<script src="/static/play.js"></script>
+</body>
+</html>

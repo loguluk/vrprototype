@@ -1,0 +1,646 @@
+(function () {
+  'use strict';
+  const B = window.Boss, $ = id => document.getElementById(id);
+  let state = null, pollBusy = false, opKey = window.OP_KEY || '';
+  let opBuilt = false, pollTimer = null, lastQRKey = '';
+  let historyViewRound = null;
+  let opMsgText = '', opMsgUntil = 0;
+  let cache = {};
+  let canvas, ctx, rafRun = false;
+  let cfgTimers = {};
+
+  const MATCH_FIELDS = [
+    ['mode', 'Вариант боя', 'select', [['timed', 'На время'], ['to_win', 'До победы']]],
+    ['round_seconds', 'Длительность раунда, с', 'number'],
+    ['crew_goal_override', 'Цель экипажа вручную (0 = авто)', 'number'],
+  ];
+  const BALANCE_FIELDS = [
+    ['armor_per_hunter', 'Броня на охотника'],
+    ['hull_base', 'Базовая прочность корпуса на охотника'],
+    ['hull_turret_penalty', 'Поправка за турель'],
+    ['hull_min_per_hunter', 'Нижний предел корпуса на охотника'],
+    ['crew_goal_per_hunter', 'Цель экипажа на охотника'],
+    ['hunter_hp', 'Здоровье охотника'],
+    ['hunter_ammo_start', 'Патроны охотника на старте'],
+    ['hunter_ammo_max', 'Максимум патронов охотника'],
+    ['crew_ammo_start', 'Патроны орудия на старте'],
+    ['crew_ammo_max', 'Вместимость магазина орудия'],
+    ['fire_interval', 'Интервал между выстрелами, с'],
+    ['hunter_respawn', 'Возрождение охотника, с'],
+    ['hunter_protect', 'Защита после возрождения, с'],
+    ['pickup_cooldown', 'Перезарядка точки подбора, с'],
+    ['box_cooldown', 'Перезарядка коробки для орудия, с'],
+    ['box_ammo', 'Патронов за попадание в коробку'],
+    ['armor_regen_delay', 'Задержка регенерации брони, с'],
+    ['armor_regen_rate', 'Регенерация брони в секунду'],
+    ['boss_speed', 'Скорость ELLIC, м/с'],
+    ['boss_turn_speed', 'Поворот ELLIC, °/с'],
+    ['hunter_speed', 'Скорость охотника, м/с'],
+    ['hunter_turn_speed', 'Поворот охотника, °/с'],
+    ['turret_count', 'Число турелей на ELLIC'],
+    ['move_window', 'Окно подтверждения движения, с'],
+    ['move_threshold', 'Порог движения корпуса, м'],
+  ];
+
+  async function opAction(body) {
+    try {
+      const payload = Object.assign({ key: opKey }, body);
+      const r = await B.postJSON('/api/op', payload);
+      if (r.state) { state = r.state; renderAll(); }
+      if (!r.ok) showOpMsg(r.error || 'Ошибка действия', true);
+      return r;
+    } catch (e) { showOpMsg('Нет связи с сервером', true); return { ok: false }; }
+  }
+  function showOpMsg(text, isErr) {
+    opMsgText = text; opMsgUntil = Date.now() + 4500;
+    const el = $('opMsg');
+    if (el) { el.textContent = text; el.className = 'msg' + (isErr ? '' : ' ok'); el.classList.remove('hidden'); }
+  }
+  function setHTML(id, html) {
+    if (cache[id] === html) return;
+    cache[id] = html;
+    const el = $(id); if (el) el.innerHTML = html;
+  }
+  function myName(p) { return p ? `${p.name}${p.num ? ' #' + p.num : ''}` : '—'; }
+  function playerById(id) { return (state.players || []).find(p => p.id === id) || null; }
+  function previewState() {
+    const op = state.op; return op ? op.preview : { P: 0, T: 0, armor: 0, hull: 0, total: 0, goal: 0 };
+  }
+
+  // ---------------------------------------------------------------- boot/poll
+  function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
+  async function poll() {
+    if (pollBusy) return;
+    pollBusy = true;
+    try {
+      const r = await B.getJSON('/api/hall');
+      if (r.ok) { state = r.state; if (!opBuilt) buildOpUI(); renderAll(); }
+    } catch (e) { $('hallTitle').textContent = 'Нет связи с сервером…'; }
+    pollBusy = false;
+    schedule(220);
+  }
+  function renderAll() {
+    if (!state) return;
+    renderHeader();
+    renderMain();
+    renderOpDynamic();
+    if (!rafRun) { rafRun = true; requestAnimationFrame(frame); }
+    const el = $('opMsg');
+    if (el) { if (opMsgText && Date.now() > opMsgUntil) el.classList.add('hidden'); }
+  }
+
+  // ---------------------------------------------------------------- header
+  function renderHeader() {
+    const op = state.op; if (!op) return;
+    const net = op.network, cfg = op.config;
+    const key = net.wifi_qr_url + '|' + net.game_qr_url;
+    if (key !== lastQRKey) {
+      lastQRKey = key;
+      $('qrWifi').src = net.wifi_qr_url; $('qrGame').src = net.game_qr_url;
+    }
+    $('wifiText').textContent = `Сеть: ${cfg.wifi_ssid} (${cfg.wifi_security === 'nopass' ? 'без пароля' : cfg.wifi_security})`;
+    $('wifiPass').textContent = cfg.wifi_security === 'nopass' ? 'Пароль не требуется' : `Пароль: ${cfg.wifi_password}`;
+    $('gameUrlText').textContent = net.game_url;
+    const ph = state.phase;
+    let title = 'Лобби: набор игроков';
+    if (ph === 'countdown') title = `Отсчёт: ${Math.ceil(state.countdown || 0)}…`;
+    else if (ph === 'playing') title = `Бой · раунд ${state.round}`;
+    else if (ph === 'paused') title = `Пауза · раунд ${state.round}`;
+    else if (ph === 'results') title = `Раунд ${state.round} завершён`;
+    $('hallTitle').textContent = title;
+    const connected = (state.players || []).filter(p => p.online).length;
+    $('hallSub').textContent = `Игроков на связи: ${connected} · ${B.modeLabel(state.game_mode)}` + (state.phase === 'paused' && state.pause_reason ? ` · ПАУЗА: ${state.pause_reason}` : '');
+    const hn = $('hallNotice');
+    const loopback = /^(127\.|localhost$|0\.0\.0\.0$)/.test(op.network.address || '');
+    if (loopback) {
+      hn.textContent = 'QR содержит localhost и не откроется на телефоне: подключите ПК к Wi-Fi/локальной сети и выберите сетевой адрес ПК в панели справа.';
+      hn.classList.remove('hidden');
+    } else if (state.notice) { hn.textContent = state.notice; hn.classList.remove('hidden'); }
+    else hn.classList.add('hidden');
+  }
+
+  // ---------------------------------------------------------------- main area
+  function renderMain() {
+    const ph = state.phase;
+    const lobby = $('lobbyArea'), battle = $('battleArea'), overlay = $('resultsOverlay');
+    const showLobby = (ph === 'lobby' || ph === 'countdown');
+    const showBattle = (ph === 'playing' || ph === 'paused' || ph === 'results');
+    lobby.style.display = showLobby ? 'block' : 'none';
+    battle.classList.toggle('active', showBattle);
+    if (showLobby) renderLobbyHall();
+    if (showBattle) renderBattleHud();
+    let res = null;
+    if (historyViewRound != null && state.op && state.op.history) res = state.op.history.find(r => r.round === historyViewRound);
+    else if (ph === 'results') res = state.results;
+    if (res) {
+      if (!overlay.classList.contains('active')) { const hm = $('hallMain'); if (hm) hm.scrollTop = 0; }
+      renderResultsOverlay(res, res !== state.results);
+      overlay.classList.add('active');
+    } else overlay.classList.remove('active');
+  }
+  function renderLobbyHall() {
+    const op = state.op, prev = previewState(), mech = state.machines || [];
+    const unassigned = (state.players || []).filter(p => p.online && !p.role);
+    const hunters = (state.players || []).filter(p => p.online && p.role && p.role.type === 'hunter');
+    let html = '';
+    if (state.phase === 'countdown') {
+      html += `<div class="card" style="text-align:center;margin-bottom:12px;border-color:#facc15"><div class="small muted">Отсчёт до старта · раунд ${state.round + 1} · ${B.modeLabel(state.game_mode)}</div><div class="statBig" style="font-size:56px;color:#facc15">${Math.max(1, Math.ceil(state.countdown || 1))}</div></div>`;
+    }
+    html += `<div class="hallGrid">`;
+    // Сервер
+    html += `<div class="machineCard"><h2>Сервер</h2>
+      <div class="small">Сеть: <b>${B.esc(op.config.wifi_ssid)}</b> (${B.esc(op.config.wifi_security)})</div>
+      <div class="small">Адрес страницы: <b>${B.esc(op.network.game_url)}</b></div>
+      <div class="small">Симулятор пилота (ПК): ${op.sim_enabled ? (op.sim_connected ? '<span class="chip crew">на связи</span>' : '<span class="chip hunters">не подключён</span>') : 'выключен'}</div>
+      <div class="small" style="margin-top:4px">Пеших охотников: <b>${prev.P}</b> · Занятых турелей: <b>${prev.T}</b></div>
+      <div class="small">Броня: <b>${prev.armor}</b> · Корпус: <b>${prev.hull}</b> · Всего: <b>${prev.total}</b> · Цель экипажа: <b>${prev.goal}</b></div>
+      <div class="small muted" style="margin-top:4px">${B.modeLabel(state.game_mode)} · ${state.game_mode === 'timed' ? 'длительность ' + Math.round(op.config.round_seconds) + ' с' : 'до победы'}</div>
+    </div>`;
+    // Машины
+    for (const m of mech) {
+      const pr = m.preview || { armor: 0, hull: 0, total: 0, goal: 0 };
+      html += `<div class="machineCard"><h2>${B.esc(m.name)} ${m.connected ? '' : '(отключена)'}</h2>`;
+      const pil = m.pilot;
+      html += `<div class="crewRow">${pil ? B.avatarHTML(pil, 'crew', '', state.meta) : '<span class="av crew">👤</span>'}<div class="grow"><b>${pil ? B.esc(myName(pil)) + (pil.is_sim ? ' (симулятор)' : '') : 'Пилот не назначен'}</b><div class="small muted">Пилот ${pil ? (pil.online ? '· на связи' : '· не на связи') : ''}</div></div></div>`;
+      for (const t of m.turrets) {
+        const p = t.player;
+        html += `<div class="crewRow">${p ? B.avatarHTML(p, 'crew', '', state.meta) : '<span class="av crew">🎯</span>'}<div class="grow"><b>${p ? B.esc(myName(p)) : 'Свободно'}</b><div class="small muted">${B.esc(t.name)}</div></div></div>`;
+      }
+      if (pr) html += `<div class="small" style="margin-top:6px">Броня <b>${pr.armor}</b> · Корпус <b>${pr.hull}</b> · Всего <b>${pr.total}</b> · Цель <b>${pr.goal}</b></div>`;
+      html += `</div>`;
+    }
+    // Подключились без роли
+    html += `<div class="machineCard"><h2>Подключились (без роли): ${unassigned.length}</h2>`;
+    if (!unassigned.length) html += `<div class="small muted">Все подключённые уже выбрали роль.</div>`;
+    for (const p of unassigned) html += `<span class="hunterChip">${B.avatarHTML(p, null, 'sm', state.meta)}<b>${B.esc(myName(p))}</b><span class="small muted">${B.esc((state.meta.heroes.find(h => h.id === p.hero) || {}).name || '')}</span></span>`;
+    html += `</div>`;
+    // Охотники
+    html += `<div class="machineCard"><h2>Пешие стрелки: ${hunters.length}</h2>`;
+    if (!hunters.length) html += `<div class="small muted">Пока никто не выбрал роль охотника. Нужен хотя бы один.</div>`;
+    for (const p of hunters) html += `<span class="hunterChip">${B.avatarHTML(p, 'hunters', 'sm', state.meta)}<b>${B.esc(myName(p))}</b></span>`;
+    html += `</div>`;
+    html += `</div>`;
+    setHTML('lobbyArea', html);
+  }
+  function renderBattleHud() {
+    const c = state.combat; if (!c) return;
+    const m = c.machine, mode = c.mode || state.game_mode, goal = c.goal || 0;
+    let top = '';
+    if (mode === 'timed') top += `<div class="battleStat"><div class="k">Осталось времени</div><div class="v">${B.fmtTime(c.time_left)}</div></div>`;
+    else top += `<div class="battleStat"><div class="k">Цель экипажа по урону</div><div class="v">${c.crew_score} / ${goal}</div></div>`;
+    top += `<div class="battleStat" style="border-color:#38bdf8"><div class="k team-crew">Урон экипажа</div><div class="v team-crew">${c.crew_score}</div></div>`;
+    top += `<div class="battleStat" style="border-color:#fb923c"><div class="k team-hunters">Урон охотников</div><div class="v team-hunters">${c.hunter_score}</div></div>`;
+    top += `<div class="battleStat" style="min-width:210px"><div class="k">Броня ELLIC</div><div class="hpbar"><i style="width:${Math.max(0, m.armor / Math.max(1, m.max_armor) * 100)}%;background:#38bdf8"></i></div><div class="small">${m.armor} / ${m.max_armor}</div><div class="k" style="margin-top:4px">Корпус ELLIC</div><div class="hpbar"><i style="width:${Math.max(0, m.hull / Math.max(1, m.max_hull) * 100)}%;background:#f59e0b"></i></div><div class="small">${m.hull} / ${m.max_hull}</div></div>`;
+    top += `<div class="battleStat"><div class="k">ELLIC</div><div class="v" style="font-size:18px">${m.moving ? 'едет' : 'стоит'}</div><div class="small muted">${B.esc(m.pilot ? myName(m.pilot) : '—')}</div></div>`;
+    // турели
+    let tt = `<div class="battleStat"><div class="k">Орудия</div><div class="small">Основное: ${m.pilot_mag}/${m.pilot_max_mag}</div>`;
+    for (const t of (m.turrets || [])) {
+      const p = t.profile;
+      tt += `<div class="small">${p ? B.avatarHTML(p, 'crew', 'sm', state.meta) + ' ' + B.esc(myName(p)) : 'Свободно'} · Турель ${t.seat + 1}: ${t.active !== false && p ? t.mag + '/' + t.max_mag : '—'}</div>`;
+    }
+    tt += `</div>`;
+    top += tt;
+    const alive = (c.hunters || []).filter(h => h.alive && !h.inactive).length;
+    top += `<div class="battleStat"><div class="k">Охотники</div><div class="v" style="font-size:18px">${alive} / ${(c.hunters || []).length} живы</div></div>`;
+    setHTML('battleTop', top);
+    // лента событий
+    const evs = (state.events || []).slice(-7).reverse();
+    setHTML('hallFeed', evs.map(e => `<div style="padding:2px 0"><span class="muted">${new Date(e.t * 1000).toLocaleTimeString('ru-RU')}</span> <span class="${e.team ? 'team-' + e.team : ''}">${B.esc(e.text)}</span></div>`).join('') || '<span class="muted">Событий пока нет</span>');
+    // алерт пауза/броня
+    const alertEl = $('hallAlert');
+    const now = state.now;
+    const alertEv = (state.events || []).find(e => e.kind === 'alert' && now - e.t < 3.0);
+    if (state.phase === 'paused') { alertEl.textContent = 'ПАУЗА: ' + (state.pause_reason || ''); alertEl.style.display = 'block'; }
+    else if (alertEv) { alertEl.textContent = 'БРОНЯ ПРОБИТА!'; alertEl.style.display = 'block'; }
+    else alertEl.style.display = 'none';
+  }
+  function renderResultsOverlay(res, fromHistory) {
+    const rows = (res.ranking || []).map(r => `<tr class="${r.rank <= 3 ? 'prize' : ''}">
+      <td>${r.rank}</td><td>${B.avatarHTML(r, r.team, 'sm', state.meta)}</td>
+      <td><b>${B.esc(r.name)} #${r.num}</b></td><td class="team-${r.team}">${B.esc(r.role)}</td><td class="dmg"><b>${r.damage}</b></td></tr>`).join('');
+    const np = state.next_pilot;
+    const html = `<div class="resWrap">
+      <div class="row" style="justify-content:space-between">
+        <div class="resTitle">${B.winnerLabel(res.winner)}</div>
+        ${fromHistory ? `<button id="closeHistory" class="ghost">Закрыть просмотр</button>` : ''}
+      </div>
+      <div class="resReason">Раунд ${res.round} · ${B.esc(res.reason)}</div>
+      <div class="resScore"><span class="team-crew">Экипаж ELLIC: ${res.crew_score}</span> &nbsp;—&nbsp; <span class="team-hunters">Охотники: ${res.hunters_score}</span></div>
+      <div class="card"><table class="resTable"><tr><th>Место</th><th>Аватар</th><th>Позывной</th><th>Роль</th><th style="text-align:right">Урон</th></tr>${rows}</table></div>
+      <div class="card"><div class="small muted">Следующий пилот</div>${np ? `<div class="row" style="margin-top:6px">${B.avatarHTML(np, 'crew', '', state.meta)}<b style="font-size:18px">${B.esc(myName(np))}</b><span class="small muted">ожидает подтверждения оператора</span></div>` : '<div class="muted">Оператор выберет пилота в панели справа</div>'}</div>
+    </div>`;
+    const ov = $('resultsOverlay');
+    if (cache['results'] !== html) { cache['results'] = html; ov.innerHTML = html; const btn = $('closeHistory'); if (btn) btn.addEventListener('click', () => { historyViewRound = null; renderAll(); }); }
+  }
+  function esc(s) { return B.esc(s); }
+
+  // ---------------------------------------------------------------- operator panel
+  function buildOpUI() {
+    const op = state.op;
+    const cfgHtml = (list) => list.map(([k, label, type, opts]) => {
+      if (type === 'select') return `<label>${B.esc(label)} <select data-cfg="${k}" data-type="string">${opts.map(o => `<option value="${o[0]}">${B.esc(o[1])}</option>`).join('')}</select></label>`;
+      return `<label>${B.esc(label)} <input data-cfg="${k}" data-type="number" type="number" step="any" style="width:82px"></label>`;
+    }).join('');
+    $('opDynamic').innerHTML = `
+      <div class="opSection"><h3>СЕТЬ И QR</h3>
+        <label>Сетевой адрес ПК <select id="cfgAddress"></select></label>
+        <label>Wi-Fi сеть <input id="cfgWifiSsid" style="width:150px"></label>
+        <label>Пароль <input id="cfgWifiPass" style="width:150px"></label>
+        <label>Защита <select id="cfgWifiSec"><option>WPA</option><option>WEP</option><option value="nopass">nopass</option></select></label>
+        <div class="small muted" id="opNetInfo"></div>
+        <div class="opBtnRow"><button id="opCheckPage" class="blue">Проверить страницу</button><span id="opPageCheck" class="small muted"></span></div>
+        <div class="small muted">Порт меняется только при запуске: <code>server.py --port N</code></div>
+      </div>
+      <div class="opSection"><h3>БОЙ И РАУНД</h3>
+        <div id="opPhaseLine" class="small" style="margin-bottom:6px"></div>
+        <div class="opBtnRow">
+          <button id="opStart" class="primary">СТАРТ (отсчёт 3-2-1)</button>
+          <button id="opPause" class="warn">Пауза</button>
+          <button id="opResume" class="primary">Продолжить</button>
+          <button id="opAbort" class="ghost">Прервать без победы</button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <a href="/pilot" target="_blank"><button type="button" class="blue">Симулятор пилота (ПК)</button></a>
+          <span id="opSimStatus" class="small"></span>
+        </div>
+        <div class="small muted" style="margin-top:4px">Старт: нужен пилот на связи (симулятор или участник) и минимум 1 пеший стрелок.</div>
+        <div style="margin-top:8px">${cfgHtml(MATCH_FIELDS)}</div>
+      </div>
+      <div class="opSection"><h3>НАБОР, МАШИНЫ И РОЛИ</h3>
+        <label>Набор ролей открыт <input id="opRolesOpen" type="checkbox"></label>
+        <div class="row" style="margin:4px 0"><button id="opAddMachine" class="ghost">+ Добавить ELLIC</button><span class="small muted">Бой v1 — на первой машине с пилотом; остальные карточки — для списка машин</span></div>
+        <div id="opPreview" class="small" style="color:#fde68a;margin:4px 0"></div>
+        <div id="opMachines"></div>
+        <div id="opPlayers" style="margin-top:8px"></div>
+        <div class="opBtnRow">
+          <button id="opClearCustom" class="ghost">Снять все свои фото</button>
+          <button id="opFinishEvent" class="danger">Завершить мероприятие</button>
+        </div>
+      </div>
+      <div class="opSection"><h3>ПОСЛЕ РАУНДА / ПЕРЕСАДКА</h3>
+        <div id="opNextPilot"></div>
+        <div class="opBtnRow">
+          <button id="opConfirmPilot" class="primary">Подтвердить пилота</button>
+          <button id="opSkipPilot" class="ghost">Пропустить</button>
+          <button id="opBestQueue" class="ghost">Лучший из очереди</button>
+          <button id="opQueueMode" class="ghost">По очереди</button>
+          <button id="opBackLobby" class="ghost">Вернуться в лобби</button>
+        </div>
+        <div class="small muted" id="opQueueInfo" style="margin-top:4px"></div>
+        <label style="margin-top:6px">Таблица завершённого раунда <select id="opHistory"></select></label>
+      </div>
+      <div class="opSection"><h3>ПАРАМЕТРЫ БАЛАНСА (со след. раунда)</h3>
+        <div class="opGrid" id="opConfigBalance">${cfgHtml(BALANCE_FIELDS)}</div>
+        <div class="opBtnRow"><button id="opResetDefaults" class="ghost">Восстановить исходные значения</button></div>
+        <label>Свои аватары разрешены <input id="cfgCustomAvatars" type="checkbox"></label>
+        <label>Симулятор пилота разрешён <input id="cfgSimEnabled" type="checkbox"></label>
+      </div>`;
+    opBuilt = true;
+    // значения конфига
+    syncConfigInputs(true);
+    // обработчики полей конфига
+    const onCfgChange = (ev) => {
+      const el = ev.target;
+      if (!el || !el.dataset || !el.dataset.cfg) return;
+      const key = el.dataset.cfg;
+      const val = el.dataset.type === 'number' ? parseFloat(el.value) : el.value;
+      if (el.dataset.type === 'number' && !isFinite(val)) return;
+      clearTimeout(cfgTimers.t);
+      cfgTimers.t = setTimeout(() => opAction({ type: 'set_config', config: { [key]: val } }), 250);
+    };
+    $('opDynamic').querySelectorAll('[data-cfg]').forEach(el => { el.addEventListener('change', onCfgChange); });
+    // сеть
+    const sendAddr = () => { const v = $('cfgAddress').value; opAction({ type: 'set_config', config: { advertise_address: v } }); };
+    $('cfgAddress').addEventListener('change', sendAddr);
+    $('cfgWifiSsid').addEventListener('change', () => opAction({ type: 'set_config', config: { wifi_ssid: $('cfgWifiSsid').value } }));
+    $('cfgWifiPass').addEventListener('change', () => opAction({ type: 'set_config', config: { wifi_password: $('cfgWifiPass').value } }));
+    $('cfgWifiSec').addEventListener('change', () => opAction({ type: 'set_config', config: { wifi_security: $('cfgWifiSec').value } }));
+    $('opCheckPage').addEventListener('click', async () => {
+      $('opPageCheck').textContent = 'Проверка…';
+      try { const r = await fetch(state.op.network.game_url.replace(/\/play$/, '/play'), { cache: 'no-store' }); $('opPageCheck').textContent = r.ok ? 'OK: страница доступна по сетевому адресу' : ('HTTP ' + r.status); }
+      catch (e) { $('opPageCheck').textContent = 'С этого ПК адрес не открылся (проверьте адрес/фаервол)'; }
+    });
+    // кнопки боя
+    $('opStart').addEventListener('click', () => opAction({ type: 'start' }));
+    $('opPause').addEventListener('click', () => opAction({ type: 'pause', reason: 'Пауза оператора' }));
+    $('opResume').addEventListener('click', () => opAction({ type: 'resume' }));
+    $('opAbort').addEventListener('click', () => { if (confirm('Прервать бой без присуждения победы?')) opAction({ type: 'abort' }); });
+    $('opRolesOpen').addEventListener('change', () => opAction({ type: 'set_roles_open', value: $('opRolesOpen').checked }));
+    $('opAddMachine').addEventListener('click', () => opAction({ type: 'add_machine' }));
+    $('opClearCustom').addEventListener('click', () => opAction({ type: 'clear_all_custom_avatars' }));
+    $('opFinishEvent').addEventListener('click', () => { if (confirm('Завершить мероприятие? Будут очищены профили, загруженные фото, результаты и очередь.')) opAction({ type: 'finish_event' }); });
+    $('opConfirmPilot').addEventListener('click', () => opAction({ type: 'confirm_next_pilot' }));
+    $('opSkipPilot').addEventListener('click', () => opAction({ type: 'skip_next_pilot' }));
+    $('opBestQueue').addEventListener('click', () => opAction({ type: 'choose_next_mode', mode: 'best' }));
+    $('opQueueMode').addEventListener('click', () => opAction({ type: 'choose_next_mode', mode: 'queue' }));
+    $('opBackLobby').addEventListener('click', () => opAction({ type: 'back_to_lobby' }));
+    $('opResetDefaults').addEventListener('click', () => { if (confirm('Восстановить исходные параметры боя?')) opAction({ type: 'reset_defaults' }); });
+    $('cfgCustomAvatars').addEventListener('change', () => opAction({ type: 'set_config', config: { custom_avatars_enabled: $('cfgCustomAvatars').checked } }));
+    $('cfgSimEnabled').addEventListener('change', () => opAction({ type: 'set_config', config: { sim_pilot_enabled: $('cfgSimEnabled').checked } }));
+    $('opHistory').addEventListener('change', () => { const v = $('opHistory').value; historyViewRound = v ? parseInt(v, 10) : null; renderAll(); });
+    // делегированные обработчики динамических списков
+    $('opDynamic').addEventListener('change', (ev) => {
+      const el = ev.target; if (!el || !el.dataset) return;
+      if (el.dataset.opRole !== undefined) {
+        const pid = el.dataset.pid, val = el.value;
+        if (val === 'none') opAction({ type: 'free_role', pid: pid });
+        else if (val === 'hunter') opAction({ type: 'assign_role', pid: pid, role: 'hunter' });
+        else if (val === 'pilot') opAction({ type: 'set_pilot', pid: pid });
+        else if (val.startsWith('turret:')) { const parts = val.split(':'); opAction({ type: 'assign_role', pid: pid, role: 'turret', machine_id: parts[1], seat: parseInt(parts[2], 10) }); }
+      } else if (el.dataset.opPilot !== undefined) {
+        opAction({ type: 'set_pilot', machine_id: el.dataset.mid, pid: el.value });
+      } else if (el.dataset.opSeat !== undefined) {
+        const mid = el.dataset.mid, seat = parseInt(el.dataset.seat, 10), pid = el.value;
+        if (!pid) { const occ = el.dataset.occ; if (occ) opAction({ type: 'free_role', pid: occ }); }
+        else opAction({ type: 'assign_role', pid: pid, role: 'turret', machine_id: mid, seat: seat });
+      }
+    });
+    $('opDynamic').addEventListener('click', (ev) => {
+      const el = ev.target.closest('[data-op]'); if (!el) return;
+      const typ = el.dataset.op;
+      if (typ === 'remove_machine') { if (confirm('Удалить машину из списка?')) opAction({ type: 'remove_machine', id: el.dataset.id }); }
+      else if (typ === 'clear_avatar') { opAction({ type: 'clear_custom_avatar', pid: el.dataset.pid }); }
+    });
+    // скрыть панель если clean
+    if (location.search.indexOf('clean=1') >= 0) {
+      $('opPanel').classList.add('hidden');
+      $('opToggle').classList.add('hidden');
+    }
+  }
+  function syncConfigInputs(force) {
+    if (!state || !state.op) return;
+    const op = state.op, cfg = op.config, net = op.network;
+    // адрес
+    const addrSel = $('cfgAddress');
+    if (addrSel) {
+      const cur = cfg.advertise_address || '';
+      const opts = [['', 'Авто (' + net.primary_ip + ')']];
+      for (const ip of (net.interfaces || [])) if (!opts.some(o => o[0] === ip)) opts.push([ip, ip]);
+      if (cur && !opts.some(o => o[0] === cur)) opts.push([cur, cur + ' (текущий)']);
+      const key = opts.map(o => o[0]).join('|');
+      if (addrSel.dataset.opts !== key) { addrSel.dataset.opts = key; addrSel.innerHTML = opts.map(o => `<option value="${B.esc(o[0])}">${B.esc(o[1])}</option>`).join(''); }
+      if (document.activeElement !== addrSel || force) addrSel.value = cur;
+    }
+    const setIf = (id, val) => { const el = $(id); if (el && (document.activeElement !== el || force)) el.value = val; };
+    setIf('cfgWifiSsid', cfg.wifi_ssid); setIf('cfgWifiPass', cfg.wifi_password); setIf('cfgWifiSec', cfg.wifi_security);
+    if (force) { $('cfgWifiSsid').value = cfg.wifi_ssid; $('cfgWifiPass').value = cfg.wifi_password; $('cfgWifiSec').value = cfg.wifi_security; }
+    document.querySelectorAll('#opDynamic [data-cfg]').forEach(el => {
+      const k = el.dataset.cfg;
+      if (document.activeElement === el && !force) return;
+      if (el.tagName === 'SELECT') el.value = cfg[k]; else el.value = cfg[k];
+    });
+    const cc = $('cfgCustomAvatars'), se = $('cfgSimEnabled'), ro = $('opRolesOpen');
+    if (cc) cc.checked = !!cfg.custom_avatars_enabled;
+    if (se) {
+      se.checked = !!cfg.sim_pilot_enabled;
+      const active = state.phase === 'countdown' || state.phase === 'playing' || state.phase === 'paused';
+      se.disabled = active;
+      se.title = active ? 'Симулятор пилота можно включить или выключить в лобби / между раундами' : '';
+    }
+    if (ro) ro.checked = !!state.roles_open;
+    const ni = $('opNetInfo');
+    if (ni) ni.innerHTML = `Текущий адрес: <b>${B.esc(net.address)}:${net.port}</b> · страница: <b>${B.esc(net.game_url)}</b>`;
+  }
+  function renderOpDynamic() {
+    if (!state || !state.op) return;
+    const op = state.op, cfg = op.config;
+    syncConfigInputs(false);
+    // фаза
+    const ph = state.phase;
+    const phaseText = ph === 'lobby' ? 'Лобби' : ph === 'countdown' ? ('Отсчёт ' + Math.ceil(state.countdown || 0)) : ph === 'playing' ? ('Бой, раунд ' + state.round) : ph === 'paused' ? ('ПАУЗА: ' + state.pause_reason) : ('Результаты раунда ' + state.round);
+    setHTML('opPhaseLine', `Фаза: <b>${B.esc(phaseText)}</b> · раунд ${state.round} · ${B.modeLabel(state.game_mode)}<br>Пилот на связи: <b>${state.machines.some(m => m.pilot && m.pilot.online) ? 'да' : 'нет'}</b>`);
+    setHTML('opSimStatus', op.sim_enabled ? (op.sim_connected ? '<span class="chip crew">симулятор на связи</span>' : '<span class="chip hunters">симулятор не подключён</span>') : '<span class="chip hunters">выключен</span>');
+    const btns = { opStart: ph === 'lobby', opPause: ph === 'playing', opResume: ph === 'paused', opAbort: ph === 'playing' || ph === 'paused' || ph === 'countdown' };
+    for (const id in btns) { const el = $(id); if (el) el.disabled = !btns[id]; }
+    // preview
+    const pv = op.preview;
+    setHTML('opPreview', `Предварительный расчёт: пеших P = <b>${pv.P}</b>, занятых турелей T = <b>${pv.T}</b> → Броня <b>${pv.armor}</b>, Корпус <b>${pv.hull}</b> (${pv.hull_per_hunter} на охотника), всего <b>${pv.total}</b>, цель экипажа <b>${pv.goal}</b>`);
+    // машины
+    const playersOnline = (state.players || []).filter(p => p.online);
+    let mh = '';
+    for (const m of (state.machines || [])) {
+      mh += `<div class="card" style="padding:8px;margin:6px 0;background:#0e1930">`;
+      mh += `<div class="row" style="justify-content:space-between"><b>${B.esc(m.name)}</b><button class="ghost small" data-op="remove_machine" data-id="${m.id}">Удалить</button></div>`;
+      mh += `<label>Пилот <select data-op-pilot="1" data-mid="${m.id}" ${ph !== 'lobby' && ph !== 'results' ? 'disabled' : ''}>`;
+      mh += `<option value="">— нет —</option><option value="sim" ${m.pilot && m.pilot.id === 'sim' ? 'selected' : ''}>Симулятор пилота (ПК)</option>`;
+      for (const pl of playersOnline) mh += `<option value="${pl.id}" ${m.pilot && m.pilot.id === pl.id ? 'selected' : ''}>${B.esc(myName(pl))}</option>`;
+      mh += `</select></label>`;
+      for (const t of m.turrets) {
+        const occ = t.player;
+        mh += `<label>${B.esc(t.name)} <select data-op-seat="1" data-mid="${m.id}" data-seat="${t.seat}" data-occ="${occ && occ.id !== 'sim' ? occ.id : ''}" ${ph !== 'lobby' && ph !== 'results' ? 'disabled' : ''}>`;
+        mh += `<option value="">— свободно —</option>`;
+        for (const pl of playersOnline) mh += `<option value="${pl.id}" ${occ && occ.id === pl.id ? 'selected' : ''}>${B.esc(myName(pl))}</option>`;
+        mh += `</select></label>`;
+      }
+      mh += `</div>`;
+    }
+    setHTML('opMachines', mh);
+    // игроки
+    let ph2 = '';
+    for (const pl of (state.players || [])) {
+      const role = pl.role || {};
+      let sel = `<select data-op-role="1" data-pid="${pl.id}" ${(ph !== 'lobby' && ph !== 'results') ? 'disabled' : ''}>`;
+      const cur = !pl.role ? 'none' : role.type === 'hunter' ? 'hunter' : role.type === 'pilot' ? 'pilot' : ('turret:' + role.machine_id + ':' + role.seat);
+      sel += `<option value="none" ${cur === 'none' ? 'selected' : ''}>Без роли</option>`;
+      sel += `<option value="hunter" ${cur === 'hunter' ? 'selected' : ''}>Пеший стрелок</option>`;
+      sel += `<option value="pilot" ${cur === 'pilot' ? 'selected' : ''}>Пилот</option>`;
+      for (const m of (state.machines || [])) for (const t of (m.turrets || [])) {
+        const v = `turret:${m.id}:${t.seat}`;
+        sel += `<option value="${v}" ${cur === v ? 'selected' : ''}>${B.esc(m.name)} · ${B.esc(t.name)}</option>`;
+      }
+      sel += `</select>`;
+      const customBtn = pl.avatar === 'custom' ? `<button class="ghost small" data-op="clear_avatar" data-pid="${pl.id}">Снять фото</button>` : '';
+      ph2 += `<div class="row" style="padding:4px 0;border-bottom:1px dashed #22314e;flex-wrap:nowrap">${B.avatarHTML(pl, B.teamOfRole(pl.role), 'sm', state.meta)}<div class="grow" style="min-width:0"><div style="font-weight:700;overflow:hidden;text-overflow:ellipsis">${B.esc(myName(pl))} ${pl.online ? '' : '<span class="badge">офлайн</span>'}</div><div class="small muted">${B.esc((state.meta.heroes.find(h => h.id === pl.hero) || {}).name || '')}</div></div>${customBtn}${sel}</div>`;
+    }
+    if (!ph2) ph2 = '<div class="small muted">Пока никто не подключился.</div>';
+    setHTML('opPlayers', ph2);
+    // следующий пилот / очередь
+    const np = op.next_pilot;
+    let nx = '';
+    if (np) nx = `<div class="row">${B.avatarHTML(np, 'crew', '', state.meta)}<div><b>${B.esc(myName(np))}</b><div class="small muted">предложен по правилу: ${op.next_pilot_mode === 'best' ? 'лучший из очереди' : 'очередь'}</div></div></div>`;
+    else nx = `<div class="small muted">${state.phase === 'results' ? 'Кандидатов нет (нужен хотя бы один участник с телефоном)' : 'Появится после завершённого раунда'}</div>`;
+    setHTML('opNextPilot', nx);
+    const doneNames = (op.piloted_cycle || []).map(id => { const p = playerById(id); return p ? p.name : id; });
+    setHTML('opQueueInfo', `Пилотировали в круге: ${doneNames.length ? B.esc(doneNames.join(', ')) : '—'} · пропущены сейчас: ${(op.skipped || []).length ? op.skipped.length : '—'}`);
+    setHTML('opButtonsExtra', '');
+    const rp = $('opConfirmPilot'), sp = $('opSkipPilot'), bq = $('opBestQueue'), qm = $('opQueueMode'), bl = $('opBackLobby');
+    if (rp) rp.disabled = !np;
+    if (sp) sp.disabled = !np;
+    if (bq) bq.disabled = state.phase !== 'results';
+    if (qm) qm.disabled = state.phase !== 'results';
+    if (bl) bl.disabled = state.phase !== 'results';
+    // история
+    const hs = $('opHistory');
+    if (hs) {
+      const hist = op.history || [];
+      const key = hist.map(r => r.round + ':' + r.winner + ':' + r.crew_score + ':' + r.hunters_score).join('|');
+      if (hs.dataset.key !== key) {
+        hs.dataset.key = key;
+        hs.innerHTML = `<option value="">— выберите раунд —</option>` + hist.slice().reverse().map(r => `<option value="${r.round}">Раунд ${r.round} · ${B.winnerLabel(r.winner)} · ${r.crew_score}:${r.hunters_score}</option>`).join('');
+      }
+      if (historyViewRound != null) hs.value = String(historyViewRound);
+      const histCount = hist.length;
+      const fin = $('opFinishEvent'); if (fin) fin.disabled = false;
+    }
+    syncConfigInputs(false);
+  }
+
+  // ---------------------------------------------------------------- hall top-down canvas
+  function resizeHallCanvas() {
+    if (!canvas) return;
+    const cw = canvas.clientWidth || 600, ch = canvas.clientHeight || 300;
+    if (cw < 10 || ch < 10) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const nw = Math.round(cw * dpr), nh = Math.round(ch * dpr);
+    if (canvas.width !== nw || canvas.height !== nh) { canvas.width = nw; canvas.height = nh; }
+  }
+  function drawHall(ts) {
+    if (!ctx || !state || !state.map) return;
+    resizeHallCanvas();
+    const W = canvas.width, H = canvas.height;
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#081120'; ctx.fillRect(0, 0, W, H);
+    const map = state.map, c = state.combat;
+    const pad = 16, sc = Math.min((W - pad * 2) / map.w, (H - pad * 2) / map.h);
+    const ox = (W - map.w * sc) / 2, oy = (H - map.h * sc) / 2;
+    const X = x => ox + x * sc, Y = y => oy + y * sc;
+    for (let y = 0; y < map.h; y++) for (let x = 0; x < map.w; x++) {
+      const cell = map.walls[y][x];
+      if (cell === '.') { ctx.fillStyle = 'rgba(28,48,82,.45)'; ctx.fillRect(X(x), Y(y), sc + 0.5, sc + 0.5); }
+      else if (cell === 'C') { ctx.fillStyle = '#5f7698'; ctx.fillRect(X(x), Y(y), sc + 0.5, sc + 0.5); ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fillRect(X(x), Y(y), sc, sc * 0.12); }
+      else { ctx.fillStyle = '#16304f'; ctx.fillRect(X(x), Y(y), sc + 0.5, sc + 0.5); }
+    }
+    // коробки
+    (map.boxes || []).forEach((b, bi) => {
+      ctx.fillStyle = '#facc15'; ctx.fillRect(X(b.x) - sc * 0.34, Y(b.y) - sc * 0.34, sc * 0.68, sc * 0.68);
+      ctx.strokeStyle = '#7c2d12'; ctx.lineWidth = 2; ctx.strokeRect(X(b.x) - sc * 0.34, Y(b.y) - sc * 0.34, sc * 0.68, sc * 0.68);
+      ctx.fillStyle = '#111827'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.22))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String.fromCharCode(65 + bi), X(b.x), Y(b.y));
+    });
+    // точки подбора
+    for (const p of (map.pickups || [])) {
+      ctx.fillStyle = p.type === 'open' ? '#22d3ee' : '#22c55e';
+      ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), sc * 0.26, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#052e16'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.22))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p.label, X(p.x), Y(p.y));
+    }
+    if (!c) return;
+    // выстрелы
+    for (const sh of (state.shots || [])) {
+      if (sh.age > 0.28) continue;
+      ctx.strokeStyle = sh.color || '#fbbf24'; ctx.globalAlpha = Math.max(0.05, 1 - sh.age / 0.28); ctx.lineWidth = Math.max(1.5, sc * 0.07);
+      ctx.beginPath(); ctx.moveTo(X(sh.x1), Y(sh.y1)); ctx.lineTo(X(sh.x2), Y(sh.y2)); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+    const m = c.machine;
+    // охотники
+    for (const h of (c.hunters || [])) {
+      const alive = h.alive && !h.inactive && h.online;
+      const hero = (state.meta.heroes.find(x => x.id === h.hero) || { color: '#fb923c' });
+      ctx.globalAlpha = alive ? 1 : 0.4;
+      ctx.fillStyle = alive ? hero.color : '#64748b';
+      ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.42), 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fb923c'; ctx.lineWidth = alive ? 3 : 1.5; ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.42), 0, Math.PI * 2); ctx.stroke();
+      // направление взгляда
+      if (alive) {
+        const a = h.yaw * Math.PI / 180;
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(h.x), Y(h.y)); ctx.lineTo(X(h.x) + Math.cos(a) * sc * 0.85, Y(h.y) + Math.sin(a) * sc * 0.85); ctx.stroke();
+      }
+      // аватар и имя
+      const r = Math.max(10, Math.min(20, sc * 0.55));
+      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, state.meta), name: h.name }, X(h.x), Y(h.y) - sc * 1.25, r, 'hunters', state.meta);
+      ctx.font = `bold ${Math.max(10, Math.round(sc * 0.34))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      const fullName = `${h.name} #${h.num}`;
+      const nm = fullName.length > 14 ? fullName.slice(0, 13) + '…' : fullName;
+      const tw = ctx.measureText(nm).width + 8;
+      ctx.fillStyle = 'rgba(6,11,22,.75)'; ctx.fillRect(X(h.x) - tw / 2, Y(h.y) - sc * 1.25 + r + 1, tw, Math.max(12, sc * 0.42));
+      ctx.fillStyle = '#fff'; ctx.fillText(nm, X(h.x), Y(h.y) - sc * 1.25 + r + Math.max(12, sc * 0.42) + 1);
+      // хп палочки
+      if (alive) {
+        ctx.fillStyle = h.hp > 1 ? '#22c55e' : '#ef4444';
+        ctx.fillRect(X(h.x) - sc * 0.42, Y(h.y) + sc * 0.62, sc * 0.84 * (h.hp / Math.max(1, h.max_hp)), Math.max(3, sc * 0.1));
+      }
+      ctx.globalAlpha = 1;
+    }
+    // машина
+    const mx = X(m.x), my = Y(m.y), mr = Math.max(16, sc * 1.05);
+    ctx.fillStyle = m.moving ? '#1d4ed8' : '#334155';
+    ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#b91c1c'; ctx.beginPath(); ctx.arc(mx, my, mr * 0.5, 0, Math.PI * 2); ctx.fill();
+    const ma = m.yaw * Math.PI / 180;
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(ma) * mr * 2.1, my + Math.sin(ma) * mr * 2.1); ctx.stroke();
+    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(mx + Math.cos(ma) * mr * 2.1, my + Math.sin(ma) * mr * 2.1, Math.max(4, sc * 0.18), 0, Math.PI * 2); ctx.fill();
+    // башни/аватары экипажа вокруг машины
+    const crew = [];
+    if (m.pilot) crew.push({ p: m.pilot, text: 'Пилот' });
+    for (const t of (m.turrets || [])) if (t.active !== false && t.profile) {
+      crew.push({ p: t.profile, text: 'Турель ' + (t.seat + 1) });
+      // линия прицела турели
+      const ta = t.yaw * Math.PI / 180;
+      ctx.strokeStyle = 'rgba(56,189,248,.5)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
+      ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(ta) * mr * 2.6, my + Math.sin(ta) * mr * 2.6); ctx.stroke(); ctx.setLineDash([]);
+    }
+    const cr = Math.max(10, Math.min(20, sc * 0.55));
+    // Аватары экипажа — в ряд над машиной с короткими указателями к ELLIC, чтобы подписи не перекрывались.
+    const slot = Math.max(cr * 2.5, Math.min(62, (W - 2 * cr - 24) / Math.max(1, crew.length)));
+    const rowY = Math.max(cr + 20, my - mr - cr - 24);
+    if (crew.length) {
+      ctx.strokeStyle = 'rgba(125,211,252,.45)'; ctx.lineWidth = 1.5;
+      crew.forEach((it, i) => {
+        const lx = mx + (i - (crew.length - 1) / 2) * slot;
+        ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(lx, rowY + cr * 0.6); ctx.stroke();
+      });
+    }
+    crew.forEach((it, i) => {
+      const lx = mx + (i - (crew.length - 1) / 2) * slot;
+      const ly = rowY;
+      ctx.font = `bold ${Math.max(10, Math.round(sc * 0.32))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      const lbl = it.text;
+      const tw = ctx.measureText(lbl).width + 8;
+      // подпись над аватаром, чтобы ряд не пересекался с машиной
+      ctx.fillStyle = 'rgba(6,11,22,.82)'; ctx.fillRect(lx - tw / 2, ly - cr - 15, tw, 14);
+      ctx.fillStyle = '#7dd3fc'; ctx.fillText(lbl, lx, ly - cr - 2);
+      B.drawAvatar(ctx, it.p, lx, ly, cr, 'crew', state.meta);
+    });
+    // если countdown — показать большие цифры поверх
+    if (state.phase === 'countdown' && state.countdown > 0) {
+      ctx.fillStyle = 'rgba(4,9,18,.45)'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#facc15'; ctx.font = `900 ${Math.round(Math.min(W, H) * 0.34)}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String(Math.ceil(state.countdown)), W / 2, H / 2);
+    }
+  }
+  function frame(ts) {
+    if (state && (state.phase === 'playing' || state.phase === 'paused' || state.phase === 'results')) drawHall(ts);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------------------------------------------------------------- QR / panel toggles
+  function setupStatic() {
+    canvas = $('hallCanvas'); ctx = canvas.getContext('2d');
+    $('qrHeader').addEventListener('click', ev => {
+      const exp = ev.target.closest('[data-expand]');
+      const img = ev.target.closest('img');
+      if (!exp && !img) return;
+      openQR(exp ? exp.getAttribute('data-expand') : (img.id === 'qrWifi' ? 'wifi' : 'game'));
+    });
+    $('qrFull').addEventListener('click', () => $('qrFull').classList.remove('active'));
+    window.addEventListener('keydown', ev => { if (ev.key === 'Escape') $('qrFull').classList.remove('active'); });
+    $('opToggle').addEventListener('click', () => {
+      const p = $('opPanel'); p.classList.toggle('hidden');
+      $('opToggle').textContent = p.classList.contains('hidden') ? 'Показать панель' : 'Скрыть панель';
+    });
+  }
+  function openQR(which) {
+    if (!state || !state.op) return;
+    const op = state.op;
+    if (which === 'wifi') {
+      $('qrFullImg').src = op.network.wifi_qr_url;
+      $('qrFullTitle').textContent = '1. Подключись к Wi-Fi';
+      $('qrFullSub').textContent = `Сеть: ${op.config.wifi_ssid} · ${op.config.wifi_security === 'nopass' ? 'без пароля' : 'пароль: ' + op.config.wifi_password}`;
+    } else {
+      $('qrFullImg').src = op.network.game_qr_url;
+      $('qrFullTitle').textContent = '2. Открой игру';
+      $('qrFullSub').textContent = op.network.game_url;
+    }
+    $('qrFull').classList.add('active');
+  }
+  window.addEventListener('DOMContentLoaded', () => { setupStatic(); poll(); });
+})();

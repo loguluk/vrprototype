@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ELLIC · Симулятор пилота (ПК, разработка)</title>
+<link rel="stylesheet" href="/static/style.css">
+<script>window.OP_KEY = "__OP_KEY__";</script>
+</head>
+<body>
+<div id="pilotApp">
+  <div>
+    <div class="brand">Симулятор пилота ELLIC</div>
+    <div class="sub">Явно обозначенная имитация для разработки и теста. Управляет активной машиной на ПК; в обычном матче с реальным ELLIC не используется.</div>
+  </div>
+  <div class="card" id="pilotStatus">Подключение…</div>
+  <div id="pilotCanvasWrap"><canvas id="pilotCanvas"></canvas></div>
+  <div class="card">
+    <b>Управление:</b> <span class="kbd">W</span>/<span class="kbd">S</span> — вперёд/назад,
+    <span class="kbd">A</span>/<span class="kbd">D</span> — поворот, <span class="kbd">Пробел</span> — огонь основного орудия (удерживать).
+    Пока открыта эта вкладка, пилот считается на связи. Движение подтверждается сервером по реальному смещению корпуса.
+  </div>
+</div>
+<script src="/static/common.js"></script>
+<script src="/static/pilot.js"></script>
+</body>
+</html>
