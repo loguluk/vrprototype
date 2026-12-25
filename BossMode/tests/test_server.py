@@ -808,6 +808,61 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(len(st['machines']), 1)
         self.assertIsNone(st['players'][0]['role'])
 
+    def test_06_unreal_pose_bridge(self):
+        # Мост из Unreal: абсолютная поза сетки 32x24 + огонь; ПК-симулятор в это время не перехватывает управление.
+        self.assertTrue(self.op('finish_event')['ok'])
+        self.assertTrue(self.op('set_config', config={'mode': 'timed', 'round_seconds': 10, 'turret_count': 2,
+                                                       'boss_speed': 3.2, 'move_threshold': 0.35, 'move_window': 0.5})['ok'])
+        h = self.join('Цель-мост')
+        self.act(h, 'set_role', role='hunter')
+        def pose(x, y, yaw, fire=False):
+            r = self.post('/api/pilot/pose', {'x': x, 'y': y, 'yaw': yaw, 'fire': fire, 'source': 'unreal'})
+            self.assertTrue(r['ok'])
+        pose(16.0, 12.0, 0.0)
+        st = self.get_json('/api/hall')['state']
+        self.assertTrue(st['op']['sim_connected'])
+        self.assertEqual(st['op']['sim_source'], 'unreal')
+        self.assertEqual(st['machines'][0]['pilot']['name'], 'Пилот vrPrototype (Unreal)')
+        self.assertEqual((st['op']['preview']['armor'], st['op']['preview']['hull']), (2, 10))
+        # ПК-симулятор не может перехватить управление, пока свежа поза Unreal
+        self.assertFalse(self.op('sim_cmd', forward=1.0, turn=0.0, fire=False)['ok'])
+        self.assertTrue(self.op('start')['ok'])
+        # Ведём пилота из Unreal вбок (x 16 → 17.2) и стреляем по охотнику в (16, 20.5): yaw ~93°
+        t0 = time.time(); st = None
+        while time.time() - t0 < 8.0:
+            st = self.poll(h)
+            if st['phase'] == 'playing':
+                break
+            pose(16.0 + 0.6 * (time.time() - t0), 12.0, 0.0)
+            time.sleep(0.08)
+        self.assertEqual(st['phase'], 'playing')
+        self.assertEqual(st['combat']['machine']['pilot']['name'], 'Пилот vrPrototype (Unreal)')
+        t0 = time.time(); fired = 0; moved_seen = False; last_fire = 0.0
+        while time.time() - t0 < 4.0:
+            #едем вдоль +Y на 1 м/с (в сторону охотника), прицел 92.6° удерживает его на линии огня
+            y = 12.0 + min(3.0, 1.0 * (time.time() - t0))
+            now = time.time()
+            # выстрелы с интервалом ~0.45 с (при остановке первый импульс только взводит «отпусти и нажми»)
+            fire = (now - last_fire >= 0.45) and fired < 4
+            if fire:
+                fired += 1; last_fire = now
+            pose(16.3, y, 92.6, fire)
+            st = self.poll(h)
+            if st['combat'] and st['combat']['machine']['moving']:
+                moved_seen = True
+            if st['phase'] == 'results' or (st['combat'] and st['combat']['crew_score'] >= 2):
+                break
+            time.sleep(0.05)
+        self.assertTrue(moved_seen, 'Unreal pose movement should confirm ELLIC moving')
+        self.assertGreaterEqual(st['combat']['crew_score'], 2)  # два попадания по охотнику (2 HP)
+        # после остановки позы (молчание > 2 с) связь с пилотом теряется -> пауза
+        time.sleep(2.3)
+        st = self.get_json('/api/hall')['state']
+        self.assertFalse(st['op']['sim_connected'])
+        self.assertIn(st['phase'], ('paused', 'results'))
+        if st['phase'] == 'paused':
+            self.assertIn('пилот', st['pause_reason'].lower())
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

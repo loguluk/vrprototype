@@ -24,7 +24,9 @@ public class vrPrototype : ModuleRules
             "Slate",
             "SlateCore",
             "PICOXRHMD",
-            "PXRPlugin"
+            "PXRPlugin",
+            "HTTP",
+            "Json"
         });
 
         // Uncomment if you are using online features

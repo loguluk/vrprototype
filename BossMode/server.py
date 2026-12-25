@@ -258,7 +258,8 @@ STATE = {
     'notice': '', 'notice_until': 0.0,
     'custom_avatars': {}, 'std_used': {},
     'piloted_cycle': set(), 'next_pilot': None, 'next_pilot_mode': 'queue', 'skipped': set(),
-    'sim': {'connected': False, 'last_cmd': 0.0, 'streams': 0, 'forward': 0.0, 'turn': 0.0, 'fire': False},
+    'sim': {'connected': False, 'last_cmd': 0.0, 'streams': 0, 'source': 'sim', 'forward': 0.0, 'turn': 0.0,
+            'fire': False, 'pose_x': BOSS_START[0], 'pose_y': BOSS_START[1], 'pose_yaw': 0.0, 'pose_ts': 0.0},
     'hunter_inputs': {}, 'turret_inputs': {},
     'paused': False, 'pause_reason': '',
 }
@@ -362,11 +363,14 @@ def profile_public(p):
     }
 
 def sim_profile_public(m):
+    source = STATE['sim'].get('source', 'sim')
+    is_unreal = (source == 'unreal')
     return {
-        'id': 'sim', 'name': 'Симулятор пилота', 'num': 0, 'avatar': 'std', 'std_avatar': 's12',
+        'id': 'sim', 'name': ('Пилот vrPrototype (Unreal)' if is_unreal else 'Симулятор пилота (ПК)'),
+        'num': 0, 'avatar': 'std', 'std_avatar': 's12',
         'avatar_url': '', 'hero': 'grom', 'online': bool(STATE['sim']['connected']),
         'role': {'type': 'pilot', 'machine_id': m['id']} if m else None,
-        'is_sim': True, 'std_info': AVATAR_MAP['s12'],
+        'is_sim': not is_unreal, 'is_unreal': is_unreal, 'source': source, 'std_info': AVATAR_MAP['s12'],
     }
 
 def pilot_public(m):
@@ -479,23 +483,40 @@ def _sim_allowed():
 # ---------------------------------------------------------------------------
 # Сеть / QR
 # ---------------------------------------------------------------------------
+_iface_cache = {'t': 0.0, 'ips': []}
 def list_interfaces():
+    # ipconfig — небыстрый внешний процесс; кэшируем на 10 с, чтобы 20-Гц мост из Unreal
+    # и опрос /api/hall не запускали его на каждый запрос.
+    now = time.time()
+    if _iface_cache['ips'] and now - _iface_cache['t'] < 10.0:
+        return list(_iface_cache['ips'])
     ips = []
+
+    def add_ip(ip):
+        if not ip or ip in ips:
+            return
+        if ip.startswith('127.') or ip.startswith('169.254.') or ip.startswith('255.') or ip == '0.0.0.0' or ':' in ip:
+            return
+        ips.append(ip)
+
+    # Чистый Python без внешних процессов (ipconfig из pythonw мог зависать): список адресов
+    # из локального разрешения имени и адрес исходящего интерфейса через UDP-сокет.
     try:
-        out = subprocess.check_output(['ipconfig'], stderr=subprocess.DEVNULL, timeout=4).decode('cp866', 'ignore')
-        for m in re.finditer(r'(\d{1,3}(?:\.\d{1,3}){3})', out):
-            ip = m.group(1)
-            if ip.startswith('127.') or ip.startswith('169.254.') or ip.startswith('255.') or ip == '0.0.0.0':
-                continue
-            if ip not in ips:
-                ips.append(ip)
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            add_ip(info[4][0])
     except Exception:
         pass
-    if not ips:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            ips = list(set(socket.gethostbyname_ex(socket.gethostname())[2]))
-        except Exception:
-            pass
+            s.connect(('10.255.255.255', 1))
+            add_ip(s.getsockname()[0])
+        finally:
+            s.close()
+    except Exception:
+        pass
+    _iface_cache['t'] = now
+    _iface_cache['ips'] = list(ips)
     return ips
 
 def primary_ip():
@@ -1253,27 +1274,37 @@ def tick(dt):
     if not any((STATE['profiles'].get(h['pid']) and STATE['profiles'][h['pid']].get('online')) for h in c['hunters']):
         set_pause('Все охотники потеряли связь')
         return
-    # --- машина: движение от симулятора/пилота ---
-    fwd = clamp(float(sim.get('forward', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
-    turn = clamp(float(sim.get('turn', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
-    m['yaw'] = normalize_deg(m['yaw'] + turn * cfg['boss_turn_speed'] * dt)
-    moved = False
-    if abs(fwd) > 0.05:
-        ang = math.radians(m['yaw'])
-        step = fwd * cfg['boss_speed'] * dt
-        nx = m['x'] + math.cos(ang) * step; ny = m['y'] + math.sin(ang) * step
-        if not circle_hits(nx, ny, BOSS_RADIUS):
-            m['x'], m['y'] = nx, ny; moved = True
-        else:
-            # скольжение по осям
-            if not circle_hits(nx, m['y'], BOSS_RADIUS):
-                m['x'] = nx; moved = True
-            elif not circle_hits(m['x'], ny, BOSS_RADIUS):
-                m['y'] = ny; moved = True
-        m['x'] = clamp(m['x'], BOSS_RADIUS + 0.2, MAP_W - BOSS_RADIUS - 0.2)
-        m['y'] = clamp(m['y'], BOSS_RADIUS + 0.2, MAP_H - BOSS_RADIUS - 0.2)
-    # сглаживание/окно движения
+    # --- машина: движение от пилота vrPrototype (Unreal) или ПК-симулятора ---
     now = now_t()
+    pose_fresh = bool(sim.get('pose_ts')) and (now - float(sim.get('pose_ts', 0.0)) <= 0.35) and bool(sim['connected'])
+    moved = False
+    if pose_fresh:
+        # Абсолютная поза из Unreal (координаты сетки 32x24, yaw в градусах).
+        px = clamp(float(sim.get('pose_x', m['x'])), BOSS_RADIUS + 0.2, MAP_W - BOSS_RADIUS - 0.2)
+        py = clamp(float(sim.get('pose_y', m['y'])), BOSS_RADIUS + 0.2, MAP_H - BOSS_RADIUS - 0.2)
+        if not circle_hits(px, py, BOSS_RADIUS):
+            moved = math.hypot(px - m['x'], py - m['y']) > 1e-4
+            m['x'], m['y'] = px, py
+        m['yaw'] = normalize_deg(float(sim.get('pose_yaw', m['yaw'])))
+    else:
+        fwd = clamp(float(sim.get('forward', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
+        turn = clamp(float(sim.get('turn', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
+        m['yaw'] = normalize_deg(m['yaw'] + turn * cfg['boss_turn_speed'] * dt)
+        if abs(fwd) > 0.05:
+            ang = math.radians(m['yaw'])
+            step = fwd * cfg['boss_speed'] * dt
+            nx = m['x'] + math.cos(ang) * step; ny = m['y'] + math.sin(ang) * step
+            if not circle_hits(nx, ny, BOSS_RADIUS):
+                m['x'], m['y'] = nx, ny; moved = True
+            else:
+                # скольжение по осям
+                if not circle_hits(nx, m['y'], BOSS_RADIUS):
+                    m['x'] = nx; moved = True
+                elif not circle_hits(m['x'], ny, BOSS_RADIUS):
+                    m['y'] = ny; moved = True
+            m['x'] = clamp(m['x'], BOSS_RADIUS + 0.2, MAP_W - BOSS_RADIUS - 0.2)
+            m['y'] = clamp(m['y'], BOSS_RADIUS + 0.2, MAP_H - BOSS_RADIUS - 0.2)
+    # сглаживание/окно движения
     hist = m['move_hist']
     hist.append((now, m['x'], m['y']))
     win = cfg['move_window']
@@ -1608,6 +1639,7 @@ def building_state(viewer_pid=None, op=False):
                         'wifi_qr_url': '/qr.svg?d=' + urllib.parse.quote(wifi_qr_text(), safe=''),
                         'game_qr_url': '/qr.svg?d=' + urllib.parse.quote(game_url(), safe='')},
             'sim_connected': bool(STATE['sim']['connected']), 'sim_enabled': bool(STATE['config'].get('sim_pilot_enabled', True)),
+            'sim_source': STATE['sim'].get('source', 'sim'),
             'next_pilot': STATE['next_pilot'], 'next_pilot_mode': STATE['next_pilot_mode'],
             'piloted_cycle': sorted(STATE['piloted_cycle']), 'skipped': sorted(STATE['skipped']),
             'history_count': len(STATE['history']), 'history': STATE['history'],
@@ -1946,11 +1978,17 @@ def operator_action(data):
     if typ == 'sim_cmd':
         if not _sim_allowed():
             return False, 'Симулятор пилота отключён'
-        STATE['sim']['connected'] = True
-        STATE['sim']['last_cmd'] = now
-        STATE['sim']['forward'] = clamp(float(data.get('forward', 0.0)), -1.0, 1.0)
-        STATE['sim']['turn'] = clamp(float(data.get('turn', 0.0)), -1.0, 1.0)
-        STATE['sim']['fire'] = bool(data.get('fire', False))
+        sim = STATE['sim']
+        # Если подключён пилот vrPrototype (Unreal), ПК-симулятор не перехватывает управление.
+        if sim.get('source') == 'unreal' and sim.get('pose_ts') and (now - float(sim['pose_ts']) <= 0.75):
+            return False, 'Управление у пилота vrPrototype (Unreal)'
+        sim['source'] = 'sim'
+        sim['pose_ts'] = 0.0
+        sim['connected'] = True
+        sim['last_cmd'] = now
+        sim['forward'] = clamp(float(data.get('forward', 0.0)), -1.0, 1.0)
+        sim['turn'] = clamp(float(data.get('turn', 0.0)), -1.0, 1.0)
+        sim['fire'] = bool(data.get('fire', False))
         return True, ''
     if typ == 'reset_defaults':
         STATE['config'] = coerce_config(dict(DEFAULT_CONFIG))
@@ -2121,7 +2159,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({'ok': True, 'state': {'phase': st['phase'], 'combat': st['combat'],
                                                      'map': st['map'], 'round': st['round'], 'meta': st['meta'],
                                                      'sim_connected': st['op']['sim_connected'],
-                                                     'sim_enabled': st['op']['sim_enabled']}})
+                                                     'sim_enabled': st['op']['sim_enabled'],
+                                                     'sim_source': st['op'].get('sim_source', 'sim')}})
         return self._send(404, b'not found', 'text/plain')
 
     def do_POST(self):
@@ -2148,6 +2187,27 @@ class Handler(BaseHTTPRequestHandler):
                 ok, err = player_action(pid, data)
                 st = building_state(pid, op=False) if ok or True else None
             return self._json({'ok': ok, 'error': err, 'state': st})
+        if path == '/api/pilot/pose':
+            # Мост из Unreal (AEllicBossGameMode): абсолютная поза пилота в координатах сетки 32x24.
+            if not self._op_allowed():
+                return self._op_denied()
+            try:
+                px = float(data.get('x')); py = float(data.get('y')); yaw = float(data.get('yaw', 0.0))
+                if not (math.isfinite(px) and math.isfinite(py) and math.isfinite(yaw)):
+                    raise ValueError('nan')
+            except Exception:
+                return self._json({'ok': False, 'error': 'bad pose'}, 400)
+            with STATE['lock']:
+                sim = STATE['sim']
+                tnow = now_t()
+                sim['source'] = 'unreal'
+                sim['pose_x'] = px; sim['pose_y'] = py; sim['pose_yaw'] = yaw
+                sim['pose_ts'] = tnow; sim['last_cmd'] = tnow
+                sim['connected'] = True
+                sim['fire'] = bool(data.get('fire', False))
+                sim['forward'] = 0.0; sim['turn'] = 0.0
+                cur = STATE['phase']
+            return self._json({'ok': True, 'phase': cur})
         if path == '/api/op':
             if not self._op_allowed():
                 return self._op_denied()

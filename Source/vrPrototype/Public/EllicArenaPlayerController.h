@@ -86,7 +86,12 @@ public:
 
 	bool IsServerHostController() const;
 
+	/** Режим «Босс против зала»: локальный игрок на копии круглой карты — это старый VR-игрок (пилот ELLIC), а не серверный наблюдатель. */
+	void SetBossPilotLocal(bool bEnable) { bBossPilotLocal = bEnable; }
+	bool IsBossPilotLocal() const { return bBossPilotLocal; }
+
 private:
+	bool bBossPilotLocal = false;
 	void EnsureLocalUi();
 	void DisableOldVrUi(APawn* InPawn);
 	void UpdateLocalClientInput(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);

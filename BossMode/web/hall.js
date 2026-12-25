@@ -151,7 +151,7 @@
     html += `<div class="machineCard"><h2>Сервер</h2>
       <div class="small">Сеть: <b>${B.esc(op.config.wifi_ssid)}</b> (${B.esc(op.config.wifi_security)})</div>
       <div class="small">Адрес страницы: <b>${B.esc(op.network.game_url)}</b></div>
-      <div class="small">Симулятор пилота (ПК): ${op.sim_enabled ? (op.sim_connected ? '<span class="chip crew">на связи</span>' : '<span class="chip hunters">не подключён</span>') : 'выключен'}</div>
+      <div class="small">Пилот (vrPrototype Unreal / ПК-симулятор): ${op.sim_enabled ? (op.sim_connected ? `<span class="chip crew">${op.sim_source === 'unreal' ? 'Unreal на связи' : 'симулятор на связи'}</span>` : '<span class="chip hunters">не подключён</span>') : 'выключен'}</div>
       <div class="small" style="margin-top:4px">Пеших охотников: <b>${prev.P}</b> · Занятых турелей: <b>${prev.T}</b></div>
       <div class="small">Броня: <b>${prev.armor}</b> · Корпус: <b>${prev.hull}</b> · Всего: <b>${prev.total}</b> · Цель экипажа: <b>${prev.goal}</b></div>
       <div class="small muted" style="margin-top:4px">${B.modeLabel(state.game_mode)} · ${state.game_mode === 'timed' ? 'длительность ' + Math.round(op.config.round_seconds) + ' с' : 'до победы'}</div>
@@ -161,7 +161,7 @@
       const pr = m.preview || { armor: 0, hull: 0, total: 0, goal: 0 };
       html += `<div class="machineCard"><h2>${B.esc(m.name)} ${m.connected ? '' : '(отключена)'}</h2>`;
       const pil = m.pilot;
-      html += `<div class="crewRow">${pil ? B.avatarHTML(pil, 'crew', '', state.meta) : '<span class="av crew">👤</span>'}<div class="grow"><b>${pil ? B.esc(myName(pil)) + (pil.is_sim ? ' (симулятор)' : '') : 'Пилот не назначен'}</b><div class="small muted">Пилот ${pil ? (pil.online ? '· на связи' : '· не на связи') : ''}</div></div></div>`;
+      html += `<div class="crewRow">${pil ? B.avatarHTML(pil, 'crew', '', state.meta) : '<span class="av crew">👤</span>'}<div class="grow"><b>${pil ? B.esc(pil.name) : 'Пилот не назначен'}</b><div class="small muted">Пилот ${pil ? (pil.online ? '· на связи' : '· не на связи') : ''}</div></div></div>`;
       for (const t of m.turrets) {
         const p = t.player;
         html += `<div class="crewRow">${p ? B.avatarHTML(p, 'crew', '', state.meta) : '<span class="av crew">🎯</span>'}<div class="grow"><b>${p ? B.esc(myName(p)) : 'Свободно'}</b><div class="small muted">${B.esc(t.name)}</div></div></div>`;
@@ -260,10 +260,10 @@
           <button id="opAbort" class="ghost">Прервать без победы</button>
         </div>
         <div class="row" style="margin-top:8px">
-          <a href="/pilot" target="_blank"><button type="button" class="blue">Симулятор пилота (ПК)</button></a>
+          <a href="/pilot" target="_blank"><button type="button" class="blue">ПК-симулятор пилота (резерв)</button></a>
           <span id="opSimStatus" class="small"></span>
         </div>
-        <div class="small muted" style="margin-top:4px">Старт: нужен пилот на связи (симулятор или участник) и минимум 1 пеший стрелок.</div>
+        <div class="small muted" style="margin-top:4px">Старт: нужен пилот на связи (vrPrototype Unreal или ПК-симулятор) и минимум 1 пеший стрелок. В Unreal откройте карту BossArena — мост подключится сам.</div>
         <div style="margin-top:8px">${cfgHtml(MATCH_FIELDS)}</div>
       </div>
       <div class="opSection"><h3>НАБОР, МАШИНЫ И РОЛИ</h3>
@@ -409,7 +409,7 @@
     const ph = state.phase;
     const phaseText = ph === 'lobby' ? 'Лобби' : ph === 'countdown' ? ('Отсчёт ' + Math.ceil(state.countdown || 0)) : ph === 'playing' ? ('Бой, раунд ' + state.round) : ph === 'paused' ? ('ПАУЗА: ' + state.pause_reason) : ('Результаты раунда ' + state.round);
     setHTML('opPhaseLine', `Фаза: <b>${B.esc(phaseText)}</b> · раунд ${state.round} · ${B.modeLabel(state.game_mode)}<br>Пилот на связи: <b>${state.machines.some(m => m.pilot && m.pilot.online) ? 'да' : 'нет'}</b>`);
-    setHTML('opSimStatus', op.sim_enabled ? (op.sim_connected ? '<span class="chip crew">симулятор на связи</span>' : '<span class="chip hunters">симулятор не подключён</span>') : '<span class="chip hunters">выключен</span>');
+    setHTML('opSimStatus', op.sim_enabled ? (op.sim_connected ? `<span class="chip crew">${op.sim_source === 'unreal' ? 'пилот vrPrototype (Unreal) на связи' : 'ПК-симулятор на связи'}</span>` : '<span class="chip hunters">пилот не подключён</span>') : '<span class="chip hunters">выключен</span>');
     const btns = { opStart: ph === 'lobby', opPause: ph === 'playing', opResume: ph === 'paused', opAbort: ph === 'playing' || ph === 'paused' || ph === 'countdown' };
     for (const id in btns) { const el = $(id); if (el) el.disabled = !btns[id]; }
     // preview
@@ -422,7 +422,7 @@
       mh += `<div class="card" style="padding:8px;margin:6px 0;background:#0e1930">`;
       mh += `<div class="row" style="justify-content:space-between"><b>${B.esc(m.name)}</b><button class="ghost small" data-op="remove_machine" data-id="${m.id}">Удалить</button></div>`;
       mh += `<label>Пилот <select data-op-pilot="1" data-mid="${m.id}" ${ph !== 'lobby' && ph !== 'results' ? 'disabled' : ''}>`;
-      mh += `<option value="">— нет —</option><option value="sim" ${m.pilot && m.pilot.id === 'sim' ? 'selected' : ''}>Симулятор пилота (ПК)</option>`;
+      mh += `<option value="">— нет —</option><option value="sim" ${m.pilot && m.pilot.id === 'sim' ? 'selected' : ''}>Пилот (vrPrototype Unreal / ПК-симулятор)</option>`;
       for (const pl of playersOnline) mh += `<option value="${pl.id}" ${m.pilot && m.pilot.id === pl.id ? 'selected' : ''}>${B.esc(myName(pl))}</option>`;
       mh += `</select></label>`;
       for (const t of m.turrets) {

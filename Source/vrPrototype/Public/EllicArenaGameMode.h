@@ -38,7 +38,7 @@ public:
 	/** Left-controller fire from a client: spawns the arena projectile on the server from the client's left-hand aim. */
 	void HandlePlayerFire(APlayerController* PC, const FVector& Origin, const FVector& Direction);
 
-private:
+protected:
 	AEllicArenaGameState* GetArenaGS() const;
 	APlayerController* GetSlotPC(int32 Slot) const;
 	int32 FindSlot(const APlayerController* PC) const;

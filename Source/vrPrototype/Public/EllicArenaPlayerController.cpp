@@ -39,6 +39,10 @@ void AEllicArenaPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimePro
 
 bool AEllicArenaPlayerController::IsServerHostController() const
 {
+	if (bBossPilotLocal)
+	{
+		return false;
+	}
 	return GetNetMode() != NM_Client && GetNetConnection() == nullptr;
 }
 
@@ -773,15 +777,18 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	}
 	if (bPlaying != bPawnInputEnabled)
 	{
-		if (bPlaying)
+		if (bPlaying && !bBossPilotLocal)
 		{
 			P->EnableInput(this);
+			bPawnInputEnabled = true;
 		}
 		else
 		{
+			// В Boss-режиме старым VR-игроком управляет AEllicBossGameMode (W/S/A/D + ЛКМ/Пробел),
+			// поэтому штатный ввод VRPawn не включаем.
 			P->DisableInput(this);
+			bPawnInputEnabled = false;
 		}
-		bPawnInputEnabled = bPlaying;
 	}
 
 	// Movement-based ammo: every ~3 m of actual path travelled adds +1 round, max 10.
