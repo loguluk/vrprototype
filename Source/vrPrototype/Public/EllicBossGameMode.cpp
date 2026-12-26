@@ -1,12 +1,16 @@
 #include "EllicBossGameMode.h"
 
 #include "Components/SceneComponent.h"
+#include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
+#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EllicArenaGameState.h"
 #include "EllicArenaPlayerController.h"
+#include "EllicArenaStyle.h"
 #include "EllicArenaTypes.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
@@ -200,6 +204,74 @@ void AEllicBossGameMode::StartBossWebServer()
 	}
 }
 
+void AEllicBossGameMode::ApplySupplyVisuals()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	for (AActor* A : SupplyActors)
+	{
+		if (IsValid(A))
+		{
+			A->Destroy();
+		}
+	}
+	SupplyActors.Reset();
+	if (!SupplyMatBox) { SupplyMatBox = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.80f, 0.08f, 1.0f)); }
+	if (!SupplyMatSafe) { SupplyMatSafe = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.13f, 0.80f, 0.38f, 1.0f)); }
+	if (!SupplyMatOpen) { SupplyMatOpen = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.13f, 0.83f, 0.93f, 1.0f)); }
+	const FVector Center = (GetArenaGS() ? GetArenaGS()->ArenaCenter : EllicArenaConst::DefaultCenter());
+
+	auto SpawnMarker = [this, World, &Center](UStaticMesh* Mesh, const FVector& Rel, float Z, const FVector& Scale, UMaterialInstanceDynamic* Mat)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		const FVector Loc(Center.X + Rel.X, Center.Y + Rel.Y, Z);
+		AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Loc, FRotator::ZeroRotator, Params);
+		if (!A)
+		{
+			return;
+		}
+		UStaticMeshComponent* Comp = A->GetStaticMeshComponent();
+		if (Comp)
+		{
+			Comp->SetMobility(EComponentMobility::Movable);
+			Comp->SetStaticMesh(Mesh);
+			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Comp->SetGenerateOverlapEvents(false);
+			Comp->SetCastShadow(false);
+			if (Mat) { Comp->SetMaterial(0, Mat); }
+		}
+		A->SetActorScale3D(Scale);
+		SupplyActors.Add(A);
+	};
+
+	UStaticMesh* Cube = EllicArenaStyle::CubeMesh();
+	UStaticMesh* Cylinder = EllicArenaStyle::CylinderMesh();
+	UStaticMesh* Sphere = EllicArenaStyle::SphereMesh();
+	for (int32 i = 0; i < PendingSupplyBoxes.Num(); ++i)
+	{
+		// Жёлтая коробка экипажа: куб 45 см на полу.
+		SpawnMarker(Cube, PendingSupplyBoxes[i], 22.5f, FVector(0.45f, 0.45f, 0.45f), SupplyMatBox);
+	}
+	for (int32 i = 0; i < PendingSupplySafe.Num(); ++i)
+	{
+		// Зелёная точка +1: плоский цилиндр + светящаяся сфера.
+		SpawnMarker(Cylinder, PendingSupplySafe[i], 3.0f, FVector(0.55f, 0.55f, 0.06f), SupplyMatSafe);
+		SpawnMarker(Sphere, PendingSupplySafe[i], 38.0f, FVector(0.16f), SupplyMatSafe);
+	}
+	for (int32 i = 0; i < PendingSupplyOpen.Num(); ++i)
+	{
+		// Голубая точка +3: плоский цилиндр + светящаяся сфера.
+		SpawnMarker(Cylinder, PendingSupplyOpen[i], 3.0f, FVector(0.55f, 0.55f, 0.06f), SupplyMatOpen);
+		SpawnMarker(Sphere, PendingSupplyOpen[i], 38.0f, FVector(0.16f), SupplyMatOpen);
+	}
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: auto supplies spawned in Unreal: boxes=%d safe=%d open=%d"),
+		PendingSupplyBoxes.Num(), PendingSupplySafe.Num(), PendingSupplyOpen.Num());
+}
+
 void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool bFire)
 {
 	if (PoseInFlight >= 3)
@@ -280,6 +352,60 @@ void AEllicBossGameMode::RequestBossState()
 		}
 		StateAppliedSeq = Seq;
 		const TSharedPtr<FJsonObject>& St = *StatePtr;
+
+		// Припасы: HTML-сервер сам размещает их на круге; синхронизируем маркеры в Unreal.
+		const TSharedPtr<FJsonObject>* MapPtr = nullptr;
+		if (St->TryGetObjectField(TEXT("map"), MapPtr) && MapPtr && (*MapPtr).IsValid())
+		{
+			const TSharedPtr<FJsonObject>& Mp = *MapPtr;
+			double MCX = 16.0, MCY = 12.0;
+			Mp->TryGetNumberField(TEXT("cx"), MCX);
+			Mp->TryGetNumberField(TEXT("cy"), MCY);
+			auto ReadPoints = [&Mp, MCX, MCY](const TCHAR* Field, TArray<FVector>& Out, const TCHAR* OnlyType) -> FString
+			{
+				Out.Reset();
+				FString Sig;
+				const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
+				if (Mp->TryGetArrayField(Field, Arr) && Arr)
+				{
+					for (const TSharedPtr<FJsonValue>& Val : *Arr)
+					{
+						const TSharedPtr<FJsonObject>* ObjPtr = nullptr;
+						if (!Val.IsValid() || !Val->TryGetObject(ObjPtr) || !ObjPtr || !(*ObjPtr).IsValid())
+						{
+							continue;
+						}
+						const TSharedPtr<FJsonObject>& O = *ObjPtr;
+						if (OnlyType)
+						{
+							FString Typ;
+							O->TryGetStringField(TEXT("type"), Typ);
+							if (Typ != OnlyType)
+							{
+								continue;
+							}
+						}
+						double X = 0.0, Y = 0.0;
+						O->TryGetNumberField(TEXT("x"), X);
+						O->TryGetNumberField(TEXT("y"), Y);
+						const FVector Rel((X - MCX) * 100.0, (Y - MCY) * 100.0, 0.0);
+						Out.Add(Rel);
+						Sig += FString::Printf(TEXT("%.1f,%.1f;"), Rel.X, Rel.Y);
+					}
+				}
+				return Sig;
+			};
+			const FString SigBoxes = ReadPoints(TEXT("boxes"), PendingSupplyBoxes, nullptr);
+			const FString SigSafe = ReadPoints(TEXT("pickups"), PendingSupplySafe, TEXT("safe"));
+			const FString SigOpen = ReadPoints(TEXT("pickups"), PendingSupplyOpen, TEXT("open"));
+			const FString NewSig = SigBoxes + TEXT("|") + SigSafe + TEXT("|") + SigOpen;
+			if (NewSig != SupplySig)
+			{
+				SupplySig = NewSig;
+				bSupplyUpdatePending = true;
+			}
+		}
+
 		FString Phase = St->GetStringField(TEXT("phase"));
 		int32 Round = 0; St->TryGetNumberField(TEXT("round"), Round);
 		const FString PrevPhase = LastPhase;
@@ -393,6 +519,11 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		bLoggedFirstTick = true;
 		UE_LOG(LogTemp, Display, TEXT("EllicBoss: pilot tick active, old VR player pawn=%s at (%.0f,%.0f,%.0f)"),
 			*Pawn->GetClass()->GetName(), Pawn->GetActorLocation().X, Pawn->GetActorLocation().Y, Pawn->GetActorLocation().Z);
+	}
+	if (bSupplyUpdatePending)
+	{
+		bSupplyUpdatePending = false;
+		ApplySupplyVisuals();
 	}
 
 	AEllicArenaGameState* GS = GetArenaGS();

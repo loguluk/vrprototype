@@ -418,7 +418,7 @@
         else hint = 'Пусто · найди точку подбора патронов';
       } else {
         hint = '';
-        br += `<div class="hudCard small muted">+1 в укрытии · +3 на открытом</div>`;
+        br += `<div class="hudCard small muted">+1 у края круга · +3 ближе к центру</div>`;
       }
     } else if ((isTurret || isPilot) && c.machine) {
       const m = c.machine;
@@ -608,54 +608,91 @@
     resizeCanvas();
     const W = canvas.width, H = canvas.height;
     if (W < 10 || H < 10) return;
-    const walls = state.map.walls;
+    const map = state.map, c = state.combat;
     const viewer = localMe && localMe.view;
     ctx.clearRect(0, 0, W, H);
     if (!viewer) { ctx.fillStyle = '#050a14'; ctx.fillRect(0, 0, W, H); return; }
     const px = viewer.x, py = viewer.y, yawDeg = viewer.yaw;
     const yaw = yawDeg * Math.PI / 180;
-    const fovDeg = 75, halfFov = fovDeg * Math.PI / 360;
+    const fovDeg = 78, halfFov = fovDeg * Math.PI / 360;
     const tanHalf = Math.tan(halfFov);
-    const horizon = H / 2;
-    // небо и пол
-    let g = ctx.createLinearGradient(0, 0, 0, horizon); g.addColorStop(0, '#0a152d'); g.addColorStop(1, '#1d3a66');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, horizon);
-    g = ctx.createLinearGradient(0, horizon, 0, H); g.addColorStop(0, '#162a47'); g.addColorStop(1, '#070e1b');
-    ctx.fillStyle = g; ctx.fillRect(0, horizon, W, H - horizon);
-    // стены
-    const zbuf = new Float32Array(W);
-    for (let x = 0; x < W; x++) {
-      const cam = (2 * x / W - 1);
-      const ang = yaw + Math.atan(cam * tanHalf);
-      const r = castRay(walls, px, py, ang);
-      const perp = Math.max(0.05, r.dist * Math.cos(ang - yaw));
-      zbuf[x] = perp;
-      const lineH = Math.min(H * 5, (H * 0.9) / perp);
-      const top = horizon - lineH / 2;
-      let col;
-      if (r.cell === 'C') col = r.side ? '#4e617e' : '#5f7698';
-      else col = r.side ? '#16304f' : '#1d3f66';
-      ctx.fillStyle = col;
-      ctx.fillRect(x, top, 1, lineH);
-      // верхняя кромка стены
-      ctx.fillStyle = 'rgba(150,190,240,.12)'; ctx.fillRect(x, top, 1, 2);
-      // нижняя тень у пола
-      ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(x, top + lineH - 2, 1, 2);
-    }
-    // сущности
-    if (!state.combat) return;
-    const c = state.combat, m = c.machine;
+    const horizon = H * 0.5, floorK = H * 0.45;
+    const focal = (W * 0.5) / tanHalf;
+    // ??????? ????? ?????? VR-????? vrPrototype: ????? (cx,cy), ?????? 10 ?, ???????? 1.15 ?, ???? (cx, cy?15.5)
+    const cx = map.cx != null ? map.cx : 16, cy = map.cy != null ? map.cy : 12;
+    const R = map.radius || 10.0, RC = map.center_radius || 1.15;
     const role = localMe.role;
-    const isHunterView = role.type === 'hunter';
+    const isHunterView = role && role.type === 'hunter';
+    const eye = isHunterView ? 1.6 : 1.72;
+    const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+    // ???? ? ??????? ???
+    let g = ctx.createLinearGradient(0, 0, 0, horizon);
+    g.addColorStop(0, '#060d1c'); g.addColorStop(0.72, '#12294d'); g.addColorStop(1, '#274c80');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, horizon);
+    g = ctx.createLinearGradient(0, horizon, 0, H);
+    g.addColorStop(0, '#2a4e7c'); g.addColorStop(0.25, '#193454'); g.addColorStop(1, '#070f1d');
+    ctx.fillStyle = g; ctx.fillRect(0, horizon, W, H - horizon);
+    // ????????????? ???????? ????? ???? (?????) ?? ?????
+    const project = (wx, wy, wz) => {
+      const dx = wx - px, dy = wy - py;
+      const fwd = dx * cosY + dy * sinY;
+      if (fwd <= 0.12) return null;
+      const right = -dx * sinY + dy * cosY;
+      return { x: W * 0.5 + (right / fwd) * focal, y: horizon - ((wz - eye) / fwd) * focal, d: fwd };
+    };
+    const drawGroundCircle = (radius, z, color, width, dash) => {
+      ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = width; if (dash) ctx.setLineDash(dash);
+      ctx.beginPath(); let started = false;
+      const N = 144;
+      for (let i = 0; i <= N; i++) {
+        const a = i / N * Math.PI * 2;
+        const pr = project(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius, z);
+        if (!pr) { started = false; continue; }
+        if (!started) { ctx.moveTo(pr.x, pr.y); started = true; } else ctx.lineTo(pr.x, pr.y);
+      }
+      ctx.stroke(); ctx.restore();
+    };
+    // ??????? ?????-?????? 11 ? ?? ?????? 6.36 ? ? ???????? (??? ? ?????? ??????? ?????)
+    drawGroundCircle(R + 1.0, 6.36, 'rgba(250,204,21,.25)', Math.max(1, H * 0.004), [6, 5]);
+    const bulbCols = ['#f87171', '#facc15', '#fff7e0'];
+    for (let i = 0; i < 48; i++) {
+      const a = i / 48 * Math.PI * 2;
+      const pr = project(cx + Math.cos(a) * (R + 1.0), cy + Math.sin(a) * (R + 1.0), 6.26);
+      if (!pr || pr.x < -10 || pr.x > W + 10 || pr.y < -10 || pr.y > horizon + 40) continue;
+      ctx.fillStyle = bulbCols[i % 3]; ctx.globalAlpha = 0.85;
+      ctx.beginPath(); ctx.arc(pr.x, pr.y, Math.max(1.5, H * 0.006 * (5 / Math.max(2, pr.d))), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // ??????? ?????? 20 ? ? ??????????? ????????
+    drawGroundCircle(R, 0.03, '#facc15', Math.max(2, H * 0.014));
+    drawGroundCircle(R - 0.25, 0.03, 'rgba(255,236,170,.4)', Math.max(1, H * 0.004));
+    drawGroundCircle(RC, 0.035, '#facc15', Math.max(1.5, H * 0.008));
+    ctx.save(); ctx.strokeStyle = 'rgba(250,204,21,.6)'; ctx.lineWidth = Math.max(1, H * 0.005);
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 4 + Math.PI / 8;
+      const p1 = project(cx - Math.cos(a) * RC, cy - Math.sin(a) * RC, 0.035);
+      const p2 = project(cx + Math.cos(a) * RC, cy + Math.sin(a) * RC, 0.035);
+      if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+    }
+    ctx.restore();
+    // ????
+    ctx.fillStyle = 'rgba(230,242,255,.55)';
+    for (let i = 0; i < 34; i++) {
+      const sx = ((i * 173.3 + (ts || 0) * 0.012 * (1 + i % 3)) % W + W) % W;
+      const sy = ((i * 97.7 + (ts || 0) * 0.03 * (1 + i % 4)) % (H * 0.9) + 10) % (H * 0.9) + 10;
+      ctx.fillRect(sx, sy, 1.6, 1.6);
+    }
+    if (!c) return;
+    const m = c.machine;
     const sprites = [];
     const add = (x, y, dist, kind, data, radius) => sprites.push({ x, y, dist, kind, data, radius });
-    // коробки для экипажа
-    if (state.map.boxes) {
-      for (const b of state.map.boxes) { const d = Math.hypot(b.x - px, b.y - py); add(b.x, b.y, d, 'box', b, 0.65); }
+    for (const tr of (map.trees || [])) {
+      const tx = Array.isArray(tr) ? tr[0] : tr.x, ty = Array.isArray(tr) ? tr[1] : tr.y;
+      add(tx, ty, Math.hypot(tx - px, ty - py), 'tree', {}, 2.2);
     }
-    if (state.map.pickups) {
-      for (const pk of state.map.pickups) { const d = Math.hypot(pk.x - px, pk.y - py); add(pk.x, pk.y, d, 'pickup', pk, 0.6); }
-    }
+    // ???????, ????????????? ??????????? ???????? ?? ?????
+    for (const b of (map.boxes || [])) add(b.x, b.y, Math.hypot(b.x - px, b.y - py), 'box', b, 0.62);
+    for (const pk of (map.pickups || [])) add(pk.x, pk.y, Math.hypot(pk.x - px, pk.y - py), 'pickup', pk, 0.55);
     if (isHunterView) {
       add(m.x, m.y, Math.hypot(m.x - px, m.y - py), 'machine', m, 1.5);
       for (const h of (c.hunters || [])) {
@@ -669,41 +706,43 @@
       }
     }
     sprites.sort((a, b) => b.dist - a.dist);
-    const floorK = H * 0.45;
     for (const sp of sprites) {
-      const dx = sp.x - px, dy = sp.y - py;
-      const rel = norm(Math.atan2(dy, dx) * 180 / Math.PI - yawDeg);
-      if (Math.abs(rel) > fovDeg * 0.62 + 15) continue;
+      const dxw = sp.x - px, dyw = sp.y - py;
+      const rel = norm(Math.atan2(dyw, dxw) * 180 / Math.PI - yawDeg);
+      if (Math.abs(rel) > fovDeg * 0.62 + 20) continue;
       const relRad = rel * Math.PI / 180;
       const cam = Math.tan(relRad) / tanHalf;
       const sx = (cam + 1) * 0.5 * W;
-      const widthPx = Math.max(6, (sp.radius * 2) * (floorK / Math.max(0.3, sp.dist)));
-      const x0 = Math.max(0, Math.floor(sx - widthPx * 0.45)), x1 = Math.min(W - 1, Math.ceil(sx + widthPx * 0.45));
-      if (x1 < 0 || x0 >= W) continue;
-      // проверка видимости по zbuffer
-      let visible = false;
-      for (let x = x0; x <= x1; x += Math.max(1, Math.floor((x1 - x0) / 6) || 1)) {
-        if (zbuf[x] > sp.dist - 0.25) { visible = true; break; }
-      }
-      if (!visible) continue;
-      const cxCol = Math.max(0, Math.min(W - 1, Math.round(sx)));
-      const centerVisible = zbuf[cxCol] > sp.dist - 0.25;
+      if (sx < -W * 0.45 || sx > W * 1.45) continue;
       const scale = floorK / Math.max(0.3, sp.dist);
       const bottom = horizon + floorK / Math.max(0.3, sp.dist);
-      ctx.save();
-      // обрезаем по стене: рисуем только если центр виден, иначе пропускаем
-      if (!centerVisible) { ctx.restore(); continue; }
+      if (sp.kind === 'tree') { drawTreeSprite(ctx, sx, bottom, scale); continue; }
       if (sp.kind === 'machine') drawMachine(ctx, sx, bottom, scale, sp.data, meta, (role.type === 'hunter'));
       else if (sp.kind === 'hunter') drawHunterSprite(ctx, sx, bottom, scale, sp.data, meta);
       else if (sp.kind === 'box') drawBoxSprite(ctx, sx, bottom, scale, sp.data, ts, state);
       else if (sp.kind === 'pickup') drawPickupSprite(ctx, sx, bottom, scale, sp.data, ts, state, localMe);
-      ctx.restore();
-      // подписи (аватар + позывной) над видимыми
       drawLabelsForSprite(ctx, sp, sx, bottom, scale, W, H, meta, role, state, ts);
     }
-    // вид оружия от первого лица
+    // ??? ?????? ?? ??????? ????
     drawViewModel(ctx, W, H, role, meta, state, localMe, ts);
-    // прицел (дублируем на канвасе, если DOM скрыт — нет, DOM есть)
+  }
+  function drawTreeSprite(ctx, sx, bottom, scale) {
+    const u = scale;
+    const h = 4.6 * u, w = 1.9 * u;
+    if (h < 6 || sx < -w * 2 || sx > ctx.canvas.width + w * 2) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,.3)'; ctx.beginPath(); ctx.ellipse(sx, bottom, w * 0.55, h * 0.045, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#6b4226'; ctx.fillRect(sx - w * 0.09, bottom - h * 0.18, w * 0.18, h * 0.18);
+    const tiers = [[0.12, 0.52, 0.34], [0.32, 0.42, 0.30], [0.52, 0.30, 0.27]];
+    for (const [y0, hw, hh] of tiers) {
+      const by = bottom - h * y0;
+      ctx.fillStyle = '#15803d'; ctx.beginPath(); ctx.moveTo(sx, by - h * hh); ctx.lineTo(sx - w * hw, by); ctx.lineTo(sx + w * hw, by); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.16)'; ctx.beginPath(); ctx.moveTo(sx, by - h * hh); ctx.lineTo(sx + w * hw, by); ctx.lineTo(sx + w * hw * 0.2, by); ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(sx, bottom - h * 0.86, Math.max(1.5, h * 0.035), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(sx - w * 0.22, bottom - h * 0.36, Math.max(1.2, h * 0.022), 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#fde68a'; ctx.beginPath(); ctx.arc(sx + w * 0.2, bottom - h * 0.48, Math.max(1.2, h * 0.022), 0, Math.PI * 2); ctx.fill();
+    ctx.restore();
   }
   function drawLabelsForSprite(ctx, sp, sx, bottom, scale, W, H, meta, role, state, ts) {
     if (sp.kind === 'hunter') {

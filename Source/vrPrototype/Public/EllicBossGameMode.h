@@ -4,6 +4,8 @@
 #include "EllicArenaGameMode.h"
 #include "EllicBossGameMode.generated.h"
 
+class UMaterialInstanceDynamic;
+
 /**
  * Режим «Босс против зала» на копии старой круглой VR-карты (/Game/levels/BossArena — копия /Game/tester).
  *
@@ -38,9 +40,29 @@ private:
 	void SendPilotPose(float GridX, float GridY, float Yaw, bool bFire);
 	void RequestBossState();
 	void TeleportPilotToCenter();
+	void ApplySupplyVisuals();
 
 	UPROPERTY()
 	TObjectPtr<APawn> CachedPawn;
+
+	// Припасы, автоматически размещённые HTML-сервером на круге: визуальные маркеры в Unreal.
+	UPROPERTY()
+	TArray<TObjectPtr<AActor>> SupplyActors;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> SupplyMatBox;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> SupplyMatSafe;
+
+	UPROPERTY()
+	TObjectPtr<UMaterialInstanceDynamic> SupplyMatOpen;
+
+	TArray<FVector> PendingSupplyBoxes; // смещения от центра арены в см (x, y, 0)
+	TArray<FVector> PendingSupplySafe;
+	TArray<FVector> PendingSupplyOpen;
+	FString SupplySig;
+	bool bSupplyUpdatePending = false;
 
 	float SendTimer = 0.0f;
 	float StateTimer = 0.0f;

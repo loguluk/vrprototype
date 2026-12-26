@@ -8,6 +8,7 @@
   let cache = {};
   let canvas, ctx, rafRun = false;
   let cfgTimers = {};
+  let hallBossVis = null;
 
   const MATCH_FIELDS = [
     ['mode', 'Вариант боя', 'select', [['timed', 'На время'], ['to_win', 'До победы']]],
@@ -77,7 +78,7 @@
       if (r.ok) { state = r.state; if (!opBuilt) buildOpUI(); renderAll(); }
     } catch (e) { $('hallTitle').textContent = 'Нет связи с сервером…'; }
     pollBusy = false;
-    schedule(220);
+    schedule(state && (state.phase === 'playing' || state.phase === 'paused') ? 100 : 220);
   }
   function renderAll() {
     if (!state) return;
@@ -494,92 +495,170 @@
     const nw = Math.round(cw * dpr), nh = Math.round(ch * dpr);
     if (canvas.width !== nw || canvas.height !== nh) { canvas.width = nw; canvas.height = nh; }
   }
+  function roundRect(ctx, x, y, w, h, r) {
+    r = Math.min(r, w / 2, h / 2);
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.lineTo(x + w - r, y); ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+    ctx.lineTo(x + w, y + h - r); ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h); ctx.lineTo(x + r, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - r); ctx.lineTo(x, y + r); ctx.quadraticCurveTo(x, y, x + r, y); ctx.closePath();
+  }
   function drawHall(ts) {
     if (!ctx || !state || !state.map) return;
     resizeHallCanvas();
     const W = canvas.width, H = canvas.height;
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, W, H);
-    ctx.fillStyle = '#081120'; ctx.fillRect(0, 0, W, H);
     const map = state.map, c = state.combat;
-    const pad = 16, sc = Math.min((W - pad * 2) / map.w, (H - pad * 2) / map.h);
-    const ox = (W - map.w * sc) / 2, oy = (H - map.h * sc) / 2;
+    // ??????? ????? = ?????? ??????? VR-????? vrPrototype: ????? (cx,cy), ?????? 10 ?,
+    // ???????? 1.15 ?, ???? ?? (cx, cy?15.5). 1 ??????? = 1 ?.
+    const cx = map.cx != null ? map.cx : 16, cy = map.cy != null ? map.cy : 12;
+    const R = map.radius || 10.0, RC = map.center_radius || 1.15, RW = map.ring_width || 0.14;
+    const pad = 8, viewHalfY = 16.6;
+    const sc = Math.min((W - pad * 2) / (viewHalfY * 2), (H - pad * 2) / (viewHalfY * 2));
+    const ox = W / 2 - cx * sc, oy = H / 2 - cy * sc;
     const X = x => ox + x * sc, Y = y => oy + y * sc;
-    for (let y = 0; y < map.h; y++) for (let x = 0; x < map.w; x++) {
-      const cell = map.walls[y][x];
-      if (cell === '.') { ctx.fillStyle = 'rgba(28,48,82,.45)'; ctx.fillRect(X(x), Y(y), sc + 0.5, sc + 0.5); }
-      else if (cell === 'C') { ctx.fillStyle = '#5f7698'; ctx.fillRect(X(x), Y(y), sc + 0.5, sc + 0.5); ctx.fillStyle = 'rgba(255,255,255,.08)'; ctx.fillRect(X(x), Y(y), sc, sc * 0.12); }
-      else { ctx.fillStyle = '#16304f'; ctx.fillRect(X(x), Y(y), sc + 0.5, sc + 0.5); }
+    // ???: ?????? ???? / ??????? ???? ?????? ?????
+    let bg = ctx.createRadialGradient(W / 2, H / 2, 10, W / 2, H / 2, Math.max(W, H) * 0.7);
+    bg.addColorStop(0, '#10233d'); bg.addColorStop(1, '#060c17');
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    // ???????? (?????????????????, ??? ????????)
+    ctx.fillStyle = 'rgba(220,235,255,.28)';
+    for (let i = 0; i < 46; i++) {
+      const sx = ((i * 197.3) % 1) * W, sy = ((i * 311.7) % 1) * H;
+      const px = Math.abs(Math.sin(i * 12.9898) * 43758.5453) % 1, py = Math.abs(Math.sin(i * 78.233) * 12543.123) % 1;
+      ctx.beginPath(); ctx.arc(px * W, py * H, 1 + (i % 2) * 0.8, 0, Math.PI * 2); ctx.fill();
     }
-    // коробки
+    // ??????? ???????-????? (?????? 11 ?) ? ????????, ??? ? AEllicArenaVisuals
+    ctx.strokeStyle = 'rgba(250,204,21,.22)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), (R + 1.0) * sc, 0, Math.PI * 2); ctx.stroke();
+    const bulbCols = ['#f87171', '#facc15', '#fff7e0'];
+    for (let i = 0; i < 48; i++) {
+      const a = i / 48 * Math.PI * 2, rr = (R + 1.0) * sc;
+      ctx.fillStyle = bulbCols[i % 3]; ctx.globalAlpha = 0.75;
+      ctx.beginPath(); ctx.arc(X(cx) + Math.cos(a) * rr, Y(cy) + Math.sin(a) * rr, Math.max(1.2, sc * 0.13), 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    // ??? ??????? ?????
+    let fg = ctx.createRadialGradient(X(cx), Y(cy), 4, X(cx), Y(cy), R * sc);
+    fg.addColorStop(0, '#173a63'); fg.addColorStop(0.72, '#102a4b'); fg.addColorStop(1, '#0b1c33');
+    ctx.fillStyle = fg; ctx.beginPath(); ctx.arc(X(cx), Y(cy), R * sc, 0, Math.PI * 2); ctx.fill();
+    // ??????? ?????? 20 ? (??????? ???????? ?????? ?????)
+    ctx.save(); ctx.shadowColor = 'rgba(250,204,21,.75)'; ctx.shadowBlur = 10;
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = Math.max(3, RW * sc * 2.0);
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), R * sc, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    ctx.strokeStyle = 'rgba(255,236,170,.35)'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), (R - 0.35) * sc, 0, Math.PI * 2); ctx.stroke();
+    // ??????????? ???????? ?? ??????? (?????? 1.15 ?)
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = Math.max(2, sc * 0.22);
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), RC * sc, 0, Math.PI * 2); ctx.stroke();
+    ctx.strokeStyle = 'rgba(250,204,21,.55)'; ctx.lineWidth = 1.2;
+    for (let i = 0; i < 4; i++) {
+      const a = i * Math.PI / 4 + Math.PI / 8;
+      ctx.beginPath(); ctx.moveTo(X(cx) - Math.cos(a) * RC * sc, Y(cy) - Math.sin(a) * RC * sc);
+      ctx.lineTo(X(cx) + Math.cos(a) * RC * sc, Y(cy) + Math.sin(a) * RC * sc); ctx.stroke();
+    }
+    // ???? ?? (cx, cy?15.5) ? ??? ? ?????? ????? (?? ????????? ??????)
+    for (const tr of (map.trees || [])) {
+      const tx = Array.isArray(tr) ? tr[0] : tr.x, ty = Array.isArray(tr) ? tr[1] : tr.y;
+      const th = Math.max(30, Math.min(58, sc * 5.2));
+      const baseY = Math.max(th * 0.55, Math.min(H - th * 0.08, Y(ty) + th * 0.42));
+      ctx.save();
+      ctx.fillStyle = '#6b4226'; ctx.fillRect(X(tx) - 2.5, baseY - th * 0.12, 5, th * 0.16);
+      const tiers = [[0.0, 0.42, 0.34], [0.16, 0.32, 0.28], [0.32, 0.22, 0.22]];
+      for (const [dy, hw, hh] of tiers) {
+        const by = baseY - th * 0.1 - th * dy;
+        ctx.fillStyle = '#15803d'; ctx.beginPath();
+        ctx.moveTo(X(tx), by - th * hh * 1.9); ctx.lineTo(X(tx) - th * hw, by); ctx.lineTo(X(tx) + th * hw, by); ctx.closePath(); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.18)'; ctx.beginPath();
+        ctx.moveTo(X(tx), by - th * hh * 1.9); ctx.lineTo(X(tx) + th * hw, by); ctx.lineTo(X(tx) + th * hw * 0.25, by); ctx.closePath(); ctx.fill();
+      }
+      ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(X(tx), baseY - th * 0.88, Math.max(2, th * 0.06), 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // ???????, ??????? ?????? ??? ????????? ?? ?????: ?????? ??????? ??????? ? ????? ???????
     (map.boxes || []).forEach((b, bi) => {
-      ctx.fillStyle = '#facc15'; ctx.fillRect(X(b.x) - sc * 0.34, Y(b.y) - sc * 0.34, sc * 0.68, sc * 0.68);
-      ctx.strokeStyle = '#7c2d12'; ctx.lineWidth = 2; ctx.strokeRect(X(b.x) - sc * 0.34, Y(b.y) - sc * 0.34, sc * 0.68, sc * 0.68);
-      ctx.fillStyle = '#111827'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.22))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String.fromCharCode(65 + bi), X(b.x), Y(b.y));
+      const s = Math.max(9, sc * 0.62);
+      ctx.fillStyle = '#facc15'; roundRect(ctx, X(b.x) - s / 2, Y(b.y) - s / 2, s, s, 2); ctx.fill();
+      ctx.strokeStyle = '#7c2d12'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.fillStyle = '#111827'; ctx.font = `bold ${Math.max(8, Math.round(s * 0.72))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(String.fromCharCode(65 + bi), X(b.x), Y(b.y) + 0.5);
     });
-    // точки подбора
-    for (const p of (map.pickups || [])) {
-      ctx.fillStyle = p.type === 'open' ? '#22d3ee' : '#22c55e';
-      ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), sc * 0.26, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#052e16'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.22))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p.label, X(p.x), Y(p.y));
-    }
+    const pulse = 0.85 + 0.15 * Math.sin((ts || 0) / 260);
+    (map.pickups || []).forEach((p) => {
+      const col = p.type === 'open' ? '#22d3ee' : '#22c55e';
+      const rr = Math.max(7, sc * 0.48) * pulse;
+      ctx.globalAlpha = 0.28; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), rr * 1.35, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+      ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), rr, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#052e16'; ctx.lineWidth = 1.2; ctx.stroke();
+      ctx.fillStyle = '#062016'; ctx.font = `bold ${Math.max(8, Math.round(rr * 0.85))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(p.label, X(p.x), Y(p.y) + 0.5);
+    });
     if (!c) return;
-    // выстрелы
+    // ????????
     for (const sh of (state.shots || [])) {
       if (sh.age > 0.28) continue;
       ctx.strokeStyle = sh.color || '#fbbf24'; ctx.globalAlpha = Math.max(0.05, 1 - sh.age / 0.28); ctx.lineWidth = Math.max(1.5, sc * 0.07);
       ctx.beginPath(); ctx.moveTo(X(sh.x1), Y(sh.y1)); ctx.lineTo(X(sh.x2), Y(sh.y2)); ctx.stroke(); ctx.globalAlpha = 1;
     }
     const m = c.machine;
-    // охотники
+    // ??????? ??????????? ???????? ????? (VR-??????) ????? ???????? ???????
+    const mkey = c.round + ':' + (m.id || '');
+    if (!hallBossVis || hallBossVis.key !== mkey) {
+      hallBossVis = { key: mkey, x: m.x, y: m.y, yaw: m.yaw };
+    } else {
+      const jump = Math.hypot(m.x - hallBossVis.x, m.y - hallBossVis.y);
+      if (jump > 4.0) { hallBossVis.x = m.x; hallBossVis.y = m.y; hallBossVis.yaw = m.yaw; }
+      else {
+        const k = 0.22;
+        hallBossVis.x += (m.x - hallBossVis.x) * k; hallBossVis.y += (m.y - hallBossVis.y) * k;
+        let dyaw = ((m.yaw - hallBossVis.yaw + 540) % 360) - 180;
+        hallBossVis.yaw += dyaw * k;
+      }
+    }
+    const vx = hallBossVis.x, vy = hallBossVis.y, vyaw = hallBossVis.yaw;
+    // ????????
     for (const h of (c.hunters || [])) {
       const alive = h.alive && !h.inactive && h.online;
       const hero = (state.meta.heroes.find(x => x.id === h.hero) || { color: '#fb923c' });
       ctx.globalAlpha = alive ? 1 : 0.4;
       ctx.fillStyle = alive ? hero.color : '#64748b';
-      ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.42), 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#fb923c'; ctx.lineWidth = alive ? 3 : 1.5; ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.42), 0, Math.PI * 2); ctx.stroke();
-      // направление взгляда
+      ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.46), 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#fb923c'; ctx.lineWidth = alive ? 3 : 1.5; ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.46), 0, Math.PI * 2); ctx.stroke();
       if (alive) {
         const a = h.yaw * Math.PI / 180;
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(h.x), Y(h.y)); ctx.lineTo(X(h.x) + Math.cos(a) * sc * 0.85, Y(h.y) + Math.sin(a) * sc * 0.85); ctx.stroke();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(h.x), Y(h.y)); ctx.lineTo(X(h.x) + Math.cos(a) * sc * 0.95, Y(h.y) + Math.sin(a) * sc * 0.95); ctx.stroke();
       }
-      // аватар и имя
-      const r = Math.max(10, Math.min(20, sc * 0.55));
-      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, state.meta), name: h.name }, X(h.x), Y(h.y) - sc * 1.25, r, 'hunters', state.meta);
+      const r = Math.max(10, Math.min(19, sc * 0.58));
+      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, state.meta), name: h.name }, X(h.x), Y(h.y) - sc * 1.3, r, 'hunters', state.meta);
       ctx.font = `bold ${Math.max(10, Math.round(sc * 0.34))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
       const fullName = `${h.name} #${h.num}`;
-      const nm = fullName.length > 14 ? fullName.slice(0, 13) + '…' : fullName;
+      const nm = fullName.length > 14 ? fullName.slice(0, 13) + '?' : fullName;
       const tw = ctx.measureText(nm).width + 8;
-      ctx.fillStyle = 'rgba(6,11,22,.75)'; ctx.fillRect(X(h.x) - tw / 2, Y(h.y) - sc * 1.25 + r + 1, tw, Math.max(12, sc * 0.42));
-      ctx.fillStyle = '#fff'; ctx.fillText(nm, X(h.x), Y(h.y) - sc * 1.25 + r + Math.max(12, sc * 0.42) + 1);
-      // хп палочки
+      ctx.fillStyle = 'rgba(6,11,22,.75)'; ctx.fillRect(X(h.x) - tw / 2, Y(h.y) - sc * 1.3 + r + 1, tw, Math.max(12, sc * 0.42));
+      ctx.fillStyle = '#fff'; ctx.fillText(nm, X(h.x), Y(h.y) - sc * 1.3 + r + Math.max(12, sc * 0.42) + 1);
       if (alive) {
         ctx.fillStyle = h.hp > 1 ? '#22c55e' : '#ef4444';
-        ctx.fillRect(X(h.x) - sc * 0.42, Y(h.y) + sc * 0.62, sc * 0.84 * (h.hp / Math.max(1, h.max_hp)), Math.max(3, sc * 0.1));
+        ctx.fillRect(X(h.x) - sc * 0.45, Y(h.y) + sc * 0.66, sc * 0.9 * (h.hp / Math.max(1, h.hp === 2 ? 2 : h.max_hp)), Math.max(3, sc * 0.1));
       }
       ctx.globalAlpha = 1;
     }
-    // машина
-    const mx = X(m.x), my = Y(m.y), mr = Math.max(16, sc * 1.05);
+    // ???? ELLIC ? ?????? VR-?????; ??? ???????? ???????? ?? Unreal 20 ??? ? ???????
+    const mx = X(vx), my = Y(vy), mr = Math.max(14, sc * 1.05);
     ctx.fillStyle = m.moving ? '#1d4ed8' : '#334155';
     ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.stroke();
     ctx.fillStyle = '#b91c1c'; ctx.beginPath(); ctx.arc(mx, my, mr * 0.5, 0, Math.PI * 2); ctx.fill();
-    const ma = m.yaw * Math.PI / 180;
+    const ma = vyaw * Math.PI / 180;
     ctx.strokeStyle = '#facc15'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(ma) * mr * 2.1, my + Math.sin(ma) * mr * 2.1); ctx.stroke();
     ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(mx + Math.cos(ma) * mr * 2.1, my + Math.sin(ma) * mr * 2.1, Math.max(4, sc * 0.18), 0, Math.PI * 2); ctx.fill();
-    // башни/аватары экипажа вокруг машины
+    // ??????? ??????? ? ??? ??? ??????? ? ??????????? ? ELLIC
     const crew = [];
-    if (m.pilot) crew.push({ p: m.pilot, text: 'Пилот' });
+    if (m.pilot) crew.push({ p: m.pilot, text: '?????' });
     for (const t of (m.turrets || [])) if (t.active !== false && t.profile) {
-      crew.push({ p: t.profile, text: 'Турель ' + (t.seat + 1) });
-      // линия прицела турели
+      crew.push({ p: t.profile, text: '?????? ' + (t.seat + 1) });
       const ta = t.yaw * Math.PI / 180;
       ctx.strokeStyle = 'rgba(56,189,248,.5)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
       ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(ta) * mr * 2.6, my + Math.sin(ta) * mr * 2.6); ctx.stroke(); ctx.setLineDash([]);
     }
     const cr = Math.max(10, Math.min(20, sc * 0.55));
-    // Аватары экипажа — в ряд над машиной с короткими указателями к ELLIC, чтобы подписи не перекрывались.
     const slot = Math.max(cr * 2.5, Math.min(62, (W - 2 * cr - 24) / Math.max(1, crew.length)));
     const rowY = Math.max(cr + 20, my - mr - cr - 24);
     if (crew.length) {
@@ -590,22 +669,13 @@
       });
     }
     crew.forEach((it, i) => {
-      const lx = mx + (i - (crew.length - 1) / 2) * slot;
-      const ly = rowY;
-      ctx.font = `bold ${Math.max(10, Math.round(sc * 0.32))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
-      const lbl = it.text;
-      const tw = ctx.measureText(lbl).width + 8;
-      // подпись над аватаром, чтобы ряд не пересекался с машиной
-      ctx.fillStyle = 'rgba(6,11,22,.82)'; ctx.fillRect(lx - tw / 2, ly - cr - 15, tw, 14);
-      ctx.fillStyle = '#7dd3fc'; ctx.fillText(lbl, lx, ly - cr - 2);
+      const lx = mx + (i - (crew.length - 1) / 2) * slot, ly = rowY;
+      ctx.font = `bold ${Math.max(12, Math.round(sc * 0.62))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      const lbl = it.text, tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = 'rgba(6,11,22,.86)'; ctx.fillRect(lx - tw / 2, ly - cr - 19, tw, 16);
+      ctx.fillStyle = '#7dd3fc'; ctx.fillText(lbl, lx, ly - cr - 3);
       B.drawAvatar(ctx, it.p, lx, ly, cr, 'crew', state.meta);
     });
-    // если countdown — показать большие цифры поверх
-    if (state.phase === 'countdown' && state.countdown > 0) {
-      ctx.fillStyle = 'rgba(4,9,18,.45)'; ctx.fillRect(0, 0, W, H);
-      ctx.fillStyle = '#facc15'; ctx.font = `900 ${Math.round(Math.min(W, H) * 0.34)}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(String(Math.ceil(state.countdown)), W / 2, H / 2);
-    }
   }
   function frame(ts) {
     if (state && (state.phase === 'playing' || state.phase === 'paused' || state.phase === 'results')) drawHall(ts);

@@ -5,7 +5,7 @@ ELLIC. Режим «Босс против зала» — локальный оф
 Запуск:  python server.py --port 8080 --wifi-ssid ELLIC-Arena --wifi-password elllic12345
 Страницы: /play (телефоны), /hall (экран зала + панель оператора), /pilot (симулятор пилота, ПК).
 """
-import argparse, base64, copy, io, json, math, os, re, socket, subprocess, sys, threading, time, urllib.parse
+import argparse, base64, copy, io, json, math, os, random, re, socket, subprocess, sys, threading, time, urllib.parse
 from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -146,93 +146,106 @@ def save_config():
         pass
 
 # ---------------------------------------------------------------------------
-# Карта арены (32 x 24, 1 клетка = 1 м)
+# Круглая арена — точная копия старой круглой VR-карты vrPrototype (/Game/tester):
+# AEllicArenaVisuals::BuildArena: золотое кольцо радиусом 10 м (20 м диаметр),
+# центральная медальон-звезда радиусом 1.15 м, ёлки на (0, ±15.5 м) от центра.
+# Координаты HTML/сервера: 1 единица = 1 м; центр круга = (16, 12); мировые
+# координаты Unreal (см) = ((x-16)*100, (y-12)*100).
 # ---------------------------------------------------------------------------
-MAP_W, MAP_H = 32, 24
-GRID = [['.' for _ in range(MAP_W)] for _ in range(MAP_H)]
-for x in range(MAP_W):
-    GRID[0][x] = '#'; GRID[MAP_H - 1][x] = '#'
-for y in range(MAP_H):
-    GRID[y][0] = '#'; GRID[y][MAP_W - 1] = '#'
-
-def _block(x0, y0, x1, y1):
-    for y in range(y0, y1 + 1):
-        for x in range(x0, x1 + 1):
-            if 1 <= x < MAP_W - 1 and 1 <= y < MAP_H - 1:
-                GRID[y][x] = 'C'
-
-for _b in [(7, 7, 9, 9), (22, 7, 24, 9), (7, 14, 9, 16), (22, 14, 24, 16),
-           (14, 4, 15, 5), (17, 18, 18, 19), (3, 15, 4, 16), (27, 7, 28, 8)]:
-    _block(*_b)
-WALLS = [''.join(row) for row in GRID]
-
-CREW_BOXES = [
-    {'id': 'b0', 'name': 'Коробка A', 'x': 11.0, 'y': 2.8},
-    {'id': 'b1', 'name': 'Коробка B', 'x': 21.0, 'y': 2.8},
-    {'id': 'b2', 'name': 'Коробка C', 'x': 11.0, 'y': 21.2},
-    {'id': 'b3', 'name': 'Коробка D', 'x': 21.0, 'y': 21.2},
-]
-PICKUPS = [
-    {'id': 'p0', 'type': 'safe', 'amount': 1, 'label': '+1', 'x': 7.5, 'y': 6.2},
-    {'id': 'p1', 'type': 'safe', 'amount': 1, 'label': '+1', 'x': 24.5, 'y': 6.2},
-    {'id': 'p2', 'type': 'safe', 'amount': 1, 'label': '+1', 'x': 7.5, 'y': 17.8},
-    {'id': 'p3', 'type': 'safe', 'amount': 1, 'label': '+1', 'x': 24.5, 'y': 17.8},
-    {'id': 'p4', 'type': 'open', 'amount': 3, 'label': '+3', 'x': 16.0, 'y': 2.4},
-    {'id': 'p5', 'type': 'open', 'amount': 3, 'label': '+3', 'x': 16.0, 'y': 21.6},
-    {'id': 'p6', 'type': 'open', 'amount': 3, 'label': '+3', 'x': 2.0, 'y': 12.0},
-    {'id': 'p7', 'type': 'open', 'amount': 3, 'label': '+3', 'x': 30.0, 'y': 12.0},
-]
-HUNTER_SPAWNS = [
-    (16.0, 20.5), (11.0, 20.5), (21.0, 20.5), (16.0, 3.5), (11.0, 3.5),
-    (21.0, 3.5), (2.5, 8.5), (29.5, 8.5), (2.5, 18.5), (29.5, 18.5),
-    (13.0, 21.0), (19.0, 21.0), (13.0, 2.5), (19.0, 2.5),
-]
-BOSS_START = (16.0, 12.0)
-BOSS_RADIUS = 1.05
-HUNTER_RADIUS = 0.36
+ARENA_CX, ARENA_CY = 16.0, 12.0
+ARENA_RADIUS = 10.0           # EllicArenaConst::ArenaRadius = 1000 см
+ARENA_RING_WIDTH = 0.14       # ширина золотого кольца, м
+CENTER_RADIUS = 1.15          # InnerR медальона, м
+PLAY_RADIUS = 9.0             # предел движения босса (как ArenaRadiusForPilot = 900 см в Unreal)
+HUNTER_PLAY_RADIUS = 9.45     # предел движения охотников (внутри кольца)
 PICKUP_RADIUS = 0.8
 BOX_RADIUS = 0.85
+BOSS_RADIUS = 1.05
+HUNTER_RADIUS = 0.36
 MAX_SHOT_RANGE = 45.0
+BOSS_START = (ARENA_CX, ARENA_CY)
+TREES = [(ARENA_CX, ARENA_CY - 15.5), (ARENA_CX, ARENA_CY + 15.5)]
 
-def cell_solid(x, y):
-    if x < 0 or y < 0 or x >= MAP_W or y >= MAP_H:
-        return True
-    return GRID[y][x] in ('#', 'C')
+# Припасы не расставляются вручную: сервер сам генерирует их на круге при старте
+# каждого раунда (и при инициализации/завершении мероприятия). Координаты попадают
+# в HTML-карту, обзор зала, виды с телефонов и мост Unreal (там они отрисовываются).
+CREW_BOXES = []
+PICKUPS = []
 
-def circle_hits(x, y, r):
-    x0, x1 = int(math.floor(x - r)), int(math.floor(x + r))
-    y0, y1 = int(math.floor(y - r)), int(math.floor(y + r))
-    for gy in range(y0, y1 + 1):
-        for gx in range(x0, x1 + 1):
-            if cell_solid(gx, gy):
-                cx = clamp(x, gx, gx + 1.0); cy = clamp(y, gy, gy + 1.0)
-                if (x - cx) ** 2 + (y - cy) ** 2 < r * r:
-                    return True
-    return False
+def clamp_to_radius(x, y, max_r):
+    dx, dy = x - ARENA_CX, y - ARENA_CY
+    d = math.hypot(dx, dy)
+    if d > max_r and d > 1e-9:
+        k = max_r / d
+        return ARENA_CX + dx * k, ARENA_CY + dy * k
+    return x, y
 
-def line_blocked(x1, y1, x2, y2):
-    dx, dy = x2 - x1, y2 - y1
-    dist = math.hypot(dx, dy)
-    if dist < 1e-6:
-        return False
-    steps = int(dist / 0.08) + 1
-    for i in range(1, steps):
-        t = i / steps
-        x = x1 + dx * t; y = y1 + dy * t
-        if cell_solid(int(math.floor(x)), int(math.floor(y))):
-            return True
-    return False
+def dist_to_center(x, y):
+    return math.hypot(x - ARENA_CX, y - ARENA_CY)
+
+def generate_supplies(seed=None):
+    """Автоматически расставить коробки экипажа (-4 шт.) и точки подбора охотников (4+1, 4+3) на круге."""
+    rng = random.Random(seed) if seed is not None else random.Random()
+
+    def place(rmin, rmax, min_other, others, extra_checks=None):
+        for _ in range(400):
+            ang = rng.uniform(0.0, 2.0 * math.pi)
+            r = rng.uniform(rmin, rmax)
+            x = round(ARENA_CX + math.cos(ang) * r, 2)
+            y = round(ARENA_CY + math.sin(ang) * r, 2)
+            if any(math.hypot(x - ox, y - oy) < min_other for ox, oy in others):
+                continue
+            if extra_checks and any(not fn(x, y) for fn in extra_checks):
+                continue
+            others.append((x, y))
+            return x, y
+        # Крайний случай — детерминированная точка на окружности rmin
+        ang = rng.uniform(0.0, 2.0 * math.pi)
+        x = round(ARENA_CX + math.cos(ang) * rmin, 2)
+        y = round(ARENA_CY + math.sin(ang) * rmin, 2)
+        others.append((x, y))
+        return x, y
+
+    placed = []
+    boxes = []
+    for i, name in enumerate(('A', 'B', 'C', 'D')):
+        x, y = place(4.0, 7.7, 2.8, placed)
+        boxes.append({'id': 'b%d' % i, 'name': 'Коробка %s' % name, 'x': x, 'y': y})
+    pickups = []
+    # +1 (зелёные) — ближе к краю круга; +3 (голубые) — ближе к центру/боссу.
+    for i in range(4):
+        x, y = place(6.4, 8.7, 1.8, placed, [lambda px, py: all(math.hypot(px - bx[0], py - bx[1]) >= 1.3 for bx in placed[:4])])
+        pickups.append({'id': 'p%d' % i, 'type': 'safe', 'amount': 1, 'label': '+1', 'x': x, 'y': y})
+    for i in range(4):
+        x, y = place(2.6, 5.4, 1.8, placed, [lambda px, py: all(math.hypot(px - bx[0], py - bx[1]) >= 1.3 for bx in placed[:4])])
+        pickups.append({'id': 'p%d' % (4 + i), 'type': 'open', 'amount': 3, 'label': '+3', 'x': x, 'y': y})
+    CREW_BOXES[:] = boxes
+    PICKUPS[:] = pickups
+    return boxes, pickups
+
+# Точки возрождения охотников — на окружности 8.5 м; первая ровно на юге (16, 20.5),
+# чтобы охотник смотрел на центр (yaw 270) — совместимо с мостом Unreal и тестами.
+HUNTER_SPAWNS = []
+for _i in range(14):
+    _a = math.radians(90.0 + _i * 360.0 / 14.0)
+    HUNTER_SPAWNS.append((round(ARENA_CX + math.cos(_a) * 8.5, 4), round(ARENA_CY + math.sin(_a) * 8.5, 4)))
+
+generate_supplies(20261225)
 
 def ray_to_wall(x, y, ang_deg, maxd=MAX_SHOT_RANGE):
+    """Расстояние до золотого кольца круглой арены (радиус 10 м) вдоль луча."""
     ang = math.radians(ang_deg)
     dx, dy = math.cos(ang), math.sin(ang)
-    step = 0.06
-    d = 0.0
-    while d < maxd:
-        d += step
-        if cell_solid(int(math.floor(x + dx * d)), int(math.floor(y + dy * d))):
-            return d
-    return maxd
+    ox, oy = x - ARENA_CX, y - ARENA_CY
+    b = ox * dx + oy * dy
+    c = ox * ox + oy * oy - ARENA_RADIUS * ARENA_RADIUS
+    disc = b * b - c
+    if disc <= 0.0:
+        return maxd
+    t = -b + math.sqrt(disc)
+    if t < 0.0:
+        return maxd
+    return min(maxd, t)
 
 def normalize_deg(a):
     a = a % 360.0
@@ -587,6 +600,8 @@ def build_round_start(machine):
         return None, 'Нужен пилот (назначьте симулятор пилота или участника)'
     if not pilot_link_ok(machine):
         return None, 'Пилот не на связи (откройте симулятор пилота на ПК)'
+    # Припасы появляются на круглой арене сами: новые позиции на каждый раунд.
+    generate_supplies()
     turrets = []
     T = 0
     for i, pid in enumerate(machine['turrets']):
@@ -981,6 +996,7 @@ def finish_event():
         STATE['sim']['turn'] = 0.0
         STATE['machine_next'] = 1
         STATE['machines'] = [new_machine()]
+        generate_supplies()
         STATE['notice'] = 'Мероприятие завершено. Профили, аватары и результаты очищены.'
         STATE['notice_until'] = now_t() + 5.0
 
@@ -1033,7 +1049,7 @@ def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
         if ahead < 0.2:
             continue
         perp = abs(-vx * dy + vy * dx)
-        if perp <= 0.62 and ahead < best_dist and not line_blocked(x, y, h['x'], h['y']):
+        if perp <= 0.62 and ahead < best_dist:
             best_dist = ahead; best_kind = 'hunter'; best_obj = h
     for bi, box in enumerate(CREW_BOXES):
         vx, vy = box['x'] - x, box['y'] - y
@@ -1041,7 +1057,7 @@ def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
         if ahead < 0.2:
             continue
         perp = abs(-vx * dy + vy * dx)
-        if perp <= BOX_RADIUS and ahead < best_dist and not line_blocked(x, y, box['x'], box['y']):
+        if perp <= BOX_RADIUS and ahead < best_dist:
             best_dist = ahead; best_kind = 'box'; best_obj = (bi, box)
     wall_d = ray_to_wall(x, y, yaw)
     if best_kind is None or (best_dist > wall_d + 0.05):
@@ -1103,7 +1119,7 @@ def hunter_fire(c, h, cfg):
     perp = abs(-vx * dy + vy * dx)
     wall_d = ray_to_wall(h['x'], h['y'], h['yaw'])
     hit = False
-    if ahead > 0.2 and perp <= BOSS_RADIUS and ahead <= wall_d + 0.1 and not line_blocked(h['x'], h['y'], m['x'], m['y']):
+    if ahead > 0.2 and perp <= BOSS_RADIUS and ahead <= wall_d + 0.1:
         hit = True
     if not hit:
         add_shot(h['x'], h['y'], h['x'] + dx * min(wall_d, MAX_SHOT_RANGE), h['y'] + dy * min(wall_d, MAX_SHOT_RANGE), '#fb923c', False)
@@ -1279,12 +1295,10 @@ def tick(dt):
     pose_fresh = bool(sim.get('pose_ts')) and (now - float(sim.get('pose_ts', 0.0)) <= 0.35) and bool(sim['connected'])
     moved = False
     if pose_fresh:
-        # Абсолютная поза из Unreal (координаты сетки 32x24, yaw в градусах).
-        px = clamp(float(sim.get('pose_x', m['x'])), BOSS_RADIUS + 0.2, MAP_W - BOSS_RADIUS - 0.2)
-        py = clamp(float(sim.get('pose_y', m['y'])), BOSS_RADIUS + 0.2, MAP_H - BOSS_RADIUS - 0.2)
-        if not circle_hits(px, py, BOSS_RADIUS):
-            moved = math.hypot(px - m['x'], py - m['y']) > 1e-4
-            m['x'], m['y'] = px, py
+        # Абсолютная поза из Unreal: круглый зал, центр (16,12), предел 9 м (900 см), yaw в градусах.
+        px, py = clamp_to_radius(float(sim.get('pose_x', m['x'])), float(sim.get('pose_y', m['y'])), PLAY_RADIUS)
+        moved = math.hypot(px - m['x'], py - m['y']) > 1e-4
+        m['x'], m['y'] = px, py
         m['yaw'] = normalize_deg(float(sim.get('pose_yaw', m['yaw'])))
     else:
         fwd = clamp(float(sim.get('forward', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
@@ -1293,17 +1307,10 @@ def tick(dt):
         if abs(fwd) > 0.05:
             ang = math.radians(m['yaw'])
             step = fwd * cfg['boss_speed'] * dt
-            nx = m['x'] + math.cos(ang) * step; ny = m['y'] + math.sin(ang) * step
-            if not circle_hits(nx, ny, BOSS_RADIUS):
-                m['x'], m['y'] = nx, ny; moved = True
-            else:
-                # скольжение по осям
-                if not circle_hits(nx, m['y'], BOSS_RADIUS):
-                    m['x'] = nx; moved = True
-                elif not circle_hits(m['x'], ny, BOSS_RADIUS):
-                    m['y'] = ny; moved = True
-            m['x'] = clamp(m['x'], BOSS_RADIUS + 0.2, MAP_W - BOSS_RADIUS - 0.2)
-            m['y'] = clamp(m['y'], BOSS_RADIUS + 0.2, MAP_H - BOSS_RADIUS - 0.2)
+            ox, oy = m['x'], m['y']
+            # Круглая арена: движение по прямой с удержанием внутри радиуса 9 м (как в Unreal).
+            m['x'], m['y'] = clamp_to_radius(m['x'] + math.cos(ang) * step, m['y'] + math.sin(ang) * step, PLAY_RADIUS)
+            moved = math.hypot(m['x'] - ox, m['y'] - oy) > 1e-5
     # сглаживание/окно движения
     hist = m['move_hist']
     hist.append((now, m['x'], m['y']))
@@ -1342,7 +1349,7 @@ def tick(dt):
                 # выбираем свободную точку возрождения рядом с маршрутом к патронам
                 spawn = None
                 for sx, sy in HUNTER_SPAWNS:
-                    if circle_hits(sx, sy, HUNTER_RADIUS):
+                    if dist_to_center(sx, sy) > HUNTER_PLAY_RADIUS:
                         continue
                     if any((hh is not h and hh['alive'] and math.hypot(hh['x'] - sx, hh['y'] - sy) < 1.0) for hh in c['hunters']):
                         continue
@@ -1372,13 +1379,8 @@ def tick(dt):
             ang = math.radians(h['yaw'])
             step = f * cfg['hunter_speed'] * dt
             nx = h['x'] + math.cos(ang) * step; ny = h['y'] + math.sin(ang) * step
-            if not circle_hits(nx, ny, HUNTER_RADIUS):
-                h['x'], h['y'] = nx, ny
-            elif not circle_hits(nx, h['y'], HUNTER_RADIUS):
-                h['x'] = nx
-            elif not circle_hits(h['x'], ny, HUNTER_RADIUS):
-                h['y'] = ny
-            h['x'] = clamp(h['x'], 1.2, MAP_W - 1.2); h['y'] = clamp(h['y'], 1.2, MAP_H - 1.2)
+            # Круглая арена: охотник может двигаться внутри кольца радиуса 10 м (с запасом 0.55 м).
+            h['x'], h['y'] = clamp_to_radius(nx, ny, HUNTER_PLAY_RADIUS)
         # подбор патронов
         in_zone = set(h.get('in_zone') or [])
         new_in_zone = set()
@@ -1626,7 +1628,10 @@ def building_state(viewer_pid=None, op=False):
         'shots': [{'id': s['id'], 'x1': round(s['x1'], 2), 'y1': round(s['y1'], 2), 'x2': round(s['x2'], 2), 'y2': round(s['y2'], 2),
                    'color': s['color'], 'hit': s['hit'],
                    'age': round(now - s['t'], 2)} for s in STATE['shots'][-30:]],
-        'map': {'w': MAP_W, 'h': MAP_H, 'walls': WALLS, 'boxes': CREW_BOXES, 'pickups': PICKUPS},
+        'map': {'shape': 'circle', 'w': 32, 'h': 24, 'cx': ARENA_CX, 'cy': ARENA_CY,
+                'radius': ARENA_RADIUS, 'ring_width': ARENA_RING_WIDTH, 'center_radius': CENTER_RADIUS,
+                'play_radius': PLAY_RADIUS, 'hunter_play_radius': HUNTER_PLAY_RADIUS,
+                'trees': TREES, 'boxes': CREW_BOXES, 'pickups': PICKUPS},
         'meta': {'avatars': AVATARS, 'heroes': HEROES},
         'me': me,
     }

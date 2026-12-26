@@ -152,6 +152,53 @@ class LogicTests(unittest.TestCase):
         S.STATE['config']['crew_goal_override'] = 33
         self.assertEqual(S.preview_health(m)['goal'], 33)
 
+    def test_circular_arena_and_auto_supplies(self):
+        # Круглая арена = старая круглая VR-карта: радиус 10 м, центр (16,12), ёлки (16, 12±15.5)
+        with FakeClock() as clk:
+            pre, profs = make_round([('H', {'type': 'hunter'})])
+            c = S.STATE['combat']; m = c['machine']; h = c['hunters'][0]
+            self.assertEqual((S.ARENA_CX, S.ARENA_CY, S.ARENA_RADIUS), (16.0, 12.0, 10.0))
+            self.assertEqual(S.TREES, [(16.0, -3.5), (16.0, 27.5)])
+            # Припасы сгенерированы автоматически: 4 жёлтые коробки и 8 точек (4+1 у края, 4+3 к центру)
+            self.assertEqual(len(S.CREW_BOXES), 4); self.assertEqual(len(S.PICKUPS), 8)
+            for b in S.CREW_BOXES:
+                d = S.dist_to_center(b['x'], b['y']); self.assertGreaterEqual(d, 3.9); self.assertLessEqual(d, 7.8)
+            for p in S.PICKUPS:
+                d = S.dist_to_center(p['x'], p['y'])
+                self.assertLess(d, S.ARENA_RADIUS)
+                if p['type'] == 'safe':
+                    self.assertEqual(p['amount'], 1); self.assertGreaterEqual(d, 6.3); self.assertLessEqual(d, 8.8)
+                else:
+                    self.assertEqual(p['amount'], 3); self.assertGreaterEqual(d, 2.5); self.assertLessEqual(d, 5.5)
+            allpts = [(b['x'], b['y']) for b in S.CREW_BOXES] + [(p['x'], p['y']) for p in S.PICKUPS]
+            min_sep = min(math.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(allpts) for b in allpts[i + 1:])
+            self.assertGreaterEqual(min_sep, 1.25)
+            # Арена без укрытий/сетки: выстрел с центра в любую точку круга не блокируется
+            self.assertFalse(hasattr(S, 'WALLS'))
+            S.generate_supplies(101); pos1 = [(b['x'], b['y']) for b in S.CREW_BOXES]
+            S.generate_supplies(202); pos2 = [(b['x'], b['y']) for b in S.CREW_BOXES]
+            self.assertNotEqual(pos1, pos2)  # каждый раунд сервер сам размещает припасы заново
+            # Движение босса ограничено радиусом 9 м (как ArenaRadiusForPilot=900 см в Unreal)
+            clk.t = S.STATE['sim']['last_cmd'] + 0.01
+            for _ in range(400):
+                clk.t += 0.05; keep_alive(clk); S.STATE['sim']['forward'] = 1.0
+                S.tick(0.05)
+            self.assertLessEqual(S.dist_to_center(m['x'], m['y']), S.PLAY_RADIUS + 1e-6)
+            self.assertGreaterEqual(S.dist_to_center(m['x'], m['y']), S.PLAY_RADIUS - 0.15)
+            # Охотник также не выходит за кольцо 10 м (предел 9.45 м) и может ходить по кругу
+            S.STATE['sim']['forward'] = -1.0
+            h['yaw'] = 90.0  # охотник идёт на юг, к краю круга
+            for _ in range(500):
+                clk.t += 0.05; keep_alive(clk); S.STATE['sim']['forward'] = 0.0
+                S.player_action(h['pid'], {'type': 'hunter_input', 'fwd': 1.0, 'turn': 0.0, 'fire': False})
+                S.tick(0.05)
+            self.assertLessEqual(S.dist_to_center(h['x'], h['y']), S.HUNTER_PLAY_RADIUS + 1e-6)
+            # clamp_to_radius
+            x, y = S.clamp_to_radius(S.ARENA_CX + 50.0, S.ARENA_CY, 9.0)
+            self.assertAlmostEqual(S.dist_to_center(x, y), 9.0, places=5)
+            # выстрел охотника с юга в центр (yaw 270) попадает в босса без укрытий
+            self.assertAlmostEqual(S.HUNTER_SPAWNS[0][0], 16.0); self.assertAlmostEqual(S.HUNTER_SPAWNS[0][1], 20.5)
+
     def test_ranking_ties_and_team_sums(self):
         # Состав как в примере ТЗ: пилот + 2 турели + 5 охотников.
         fresh_state()
@@ -252,9 +299,16 @@ class LogicTests(unittest.TestCase):
                                      ('H', {'type': 'hunter'})])
             c = S.STATE['combat']; m = c['machine']
             t1 = m['turrets'][0]; t2 = m['turrets'][1]
+            h = c['hunters'][0]
+            boxes = S.CREW_BOXES
+            # Припасы сгенерированы сервером автоматически на круге: 4 коробки и 8 точек в радиусе 10 м
+            self.assertEqual(len(boxes), 4); self.assertEqual(len(S.PICKUPS), 8)
+            self.assertTrue(all(S.dist_to_center(b['x'], b['y']) < S.ARENA_RADIUS for b in boxes))
+            # На время проверки коробок убираем охотника с линии огня (он не участвует в этих выстрелах)
+            h['alive'] = False; h['respawn_at'] = clk.t + 999.0
             t1['mag'] = 2; t2['mag'] = 3; m['pilot_mag'] = 3
             # Остановлен: выстрел заблокирован, патроны не меняются
-            yaw_a = math.degrees(math.atan2(2.8 - m['y'], 11.0 - m['x']))
+            yaw_a = math.degrees(math.atan2(boxes[0]['y'] - m['y'], boxes[0]['x'] - m['x']))
             m['moving'] = False
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_a)
             self.assertEqual(t1['mag'], 2)
@@ -272,16 +326,25 @@ class LogicTests(unittest.TestCase):
             t2['mag'] = 2
             S.crew_fire(c, 't1', t2['pid'], 'T2', m['x'], m['y'], yaw_a)
             self.assertEqual(t2['mag'], 4)
-            # Пустое орудие: по охотнику урона нет, патрон не уходит в минус
+            # Пустое орудие: по охотнику урона нет, патрон не уходит в минус.
+            # На время этого выстрела уводим коробки с южной линии (охотник в (16, 20.5), yaw 90°).
+            saved = [(b['x'], b['y']) for b in boxes]
+            for i, b in enumerate(boxes):
+                b['x'] = 11.0 + i * 0.4; b['y'] = 12.0
+            h['alive'] = True; h['hp'] = c['hunters'][0]['max_hp']; h['x'], h['y'] = 16.0, 20.5
             t1['mag'] = 0
-            yaw_h = math.degrees(math.atan2(c['hunters'][0]['y'] - m['y'], c['hunters'][0]['x'] - m['x']))
-            hp0 = c['hunters'][0]['hp']
+            yaw_h = math.degrees(math.atan2(h['y'] - m['y'], h['x'] - m['x']))
+            hp0 = h['hp']
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_h)
-            self.assertEqual(c['hunters'][0]['hp'], hp0)
+            self.assertEqual(h['hp'], hp0)
             self.assertEqual(t1['mag'], 0)
             self.assertEqual(c['crew_score'], 0)
-            # Пустое орудие по коробке B (кулдауна нет) получает 3 патрона
-            yaw_b = math.degrees(math.atan2(2.8 - m['y'], 21.0 - m['x']))
+            # Возвращаем коробки на автоматически сгенерированные места; пустое орудие по коробке B
+            # (кулдауна для t0:1 нет) получает 3 патрона
+            for b, (bx, by) in zip(boxes, saved):
+                b['x'], b['y'] = bx, by
+            h['alive'] = False; h['respawn_at'] = clk.t + 999.0
+            yaw_b = math.degrees(math.atan2(boxes[1]['y'] - m['y'], boxes[1]['x'] - m['x']))
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_b)
             self.assertEqual(t1['mag'], 3)
             self.assertEqual(c['crew_score'], 0)
@@ -310,15 +373,20 @@ class LogicTests(unittest.TestCase):
             self.assertEqual(c['startup']['damage'][t['pid']], 2)
             h1['ammo'] = 5
             h1['respawn_at'] = clk.t - 0.01
-            # Двигаем охотников вручную: h1 ждёт возрождения, h2 входит в открытую точку p4 (16, 2.4)
-            c['hunters'][1]['x'], c['hunters'][1]['y'] = 16.0, 1.61  # рядом с зоной, но ещё не в ней
+            # Берём автоматически сгенерированную открытую точку +3 (тип open) на круге
+            open_idx = next(i for i, pk in enumerate(S.PICKUPS) if pk['type'] == 'open' and pk['amount'] == 3)
+            pk = S.PICKUPS[open_idx]
+            self.assertLess(S.dist_to_center(pk['x'], pk['y']), S.ARENA_RADIUS)
+            # h1 ждёт возрождения; h2 сначала рядом с зоной, но ещё не в ней (радиус подбора 0.8 м)
+            ang = math.atan2(pk['y'] - S.ARENA_CY, pk['x'] - S.ARENA_CX)
+            h2['x'] = pk['x'] + math.cos(ang) * 0.95; h2['y'] = pk['y'] + math.sin(ang) * 0.95
             keep_alive(clk)
             S.tick(0.05)
             self.assertTrue(h1['alive'])
             self.assertEqual(h1['ammo'], 5)
             self.assertTrue(h1['protect_until'] > clk.t)
-            # Вход в зону p4 (x=16,y=2.4, радиус 0.8): +3 (3 -> 6)
-            h2['x'], h2['y'] = 16.0, 2.4
+            # Вход в зону открытой точки: +3 (3 -> 6)
+            h2['x'], h2['y'] = pk['x'], pk['y']
             keep_alive(clk)
             S.tick(0.05)
             self.assertEqual(h2['ammo'], 6)
@@ -326,11 +394,11 @@ class LogicTests(unittest.TestCase):
             clk.t += 9.0; keep_alive(clk)
             S.tick(0.05)
             self.assertEqual(h2['ammo'], 6)
-            # Уходим и возвращаемся на p4 после кулдауна с 3 патронами — снова +3
-            h2['x'], h2['y'] = 20.0, 12.0; keep_alive(clk); S.tick(0.05)
+            # Уходим (в центр круга — там точек подбора нет) и возвращаемся после кулдауна с 3 патронами — снова +3
+            h2['x'], h2['y'] = S.ARENA_CX, S.ARENA_CY; keep_alive(clk); S.tick(0.05)
             h2['ammo'] = 3
             clk.t += 9.0
-            h2['x'], h2['y'] = 16.0, 2.4; keep_alive(clk); S.tick(0.05)
+            h2['x'], h2['y'] = pk['x'], pk['y']; keep_alive(clk); S.tick(0.05)
             self.assertEqual(h2['ammo'], 6)
             self.assertGreaterEqual(c['hunter_score'], 1)
 

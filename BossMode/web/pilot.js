@@ -33,21 +33,34 @@
     const W = canvas.width, H = canvas.height, map = state.map;
     ctx.clearRect(0, 0, W, H); ctx.fillStyle = '#081120'; ctx.fillRect(0, 0, W, H);
     if (!map) return;
-    const pad = 22; const sc = Math.min((W - pad * 2) / map.w, (H - pad * 2) / map.h);
-    const ox = (W - map.w * sc) / 2, oy = (H - map.h * sc) / 2;
-    const X = x => ox + x * sc, Y = y => oy + y * sc;
-    // сетка/клетки
-    for (let y = 0; y < map.h; y++) for (let x = 0; x < map.w; x++) {
-      const c = map.walls[y][x];
-      if (c === '.') { ctx.fillStyle = 'rgba(30,50,85,.35)'; ctx.fillRect(X(x), Y(y), sc + 1, sc + 1); }
-      else if (c === 'C') { ctx.fillStyle = '#5f7698'; ctx.fillRect(X(x), Y(y), sc + 1, sc + 1); }
-      else { ctx.fillStyle = '#16304f'; ctx.fillRect(X(x), Y(y), sc + 1, sc + 1); }
+    // Круглая арена старой VR-карты: центр (cx,cy), радиус 10 м, медальон 1.15 м, ёлки (cx, cy±15.5)
+    const cx = map.cx != null ? map.cx : 16, cy = map.cy != null ? map.cy : 12, R = map.radius || 10;
+    const pad = 24; const sc = Math.min((W - pad * 2) / (2 * 16.6), (H - pad * 2) / (2 * 16.6));
+    const X = x => W / 2 + (x - cx) * sc, Y = y => H / 2 + (y - cy) * sc;
+    // снежное поле и кольца арены
+    let bg = ctx.createRadialGradient(X(cx), Y(cy), 10, X(cx), Y(cy), Math.max(W, H) * 0.65);
+    bg.addColorStop(0, '#10233d'); bg.addColorStop(1, '#060c17'); ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+    ctx.strokeStyle = 'rgba(250,204,21,.22)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.arc(X(cx), Y(cy), (R + 1) * sc, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#12355c'; ctx.beginPath(); ctx.arc(X(cx), Y(cy), R * sc, 0, Math.PI * 2); ctx.fill();
+    ctx.save(); ctx.shadowColor = 'rgba(250,204,21,.7)'; ctx.shadowBlur = 10; ctx.strokeStyle = '#facc15'; ctx.lineWidth = 3.5;
+    ctx.beginPath(); ctx.arc(X(cx), Y(cy), R * sc, 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(X(cx), Y(cy), (map.center_radius || 1.15) * sc, 0, Math.PI * 2); ctx.stroke();
+    for (const tr of (map.trees || [])) {
+      const tx = Array.isArray(tr) ? tr[0] : tr.x, ty = Array.isArray(tr) ? tr[1] : tr.y;
+      const th = 34, by = Math.max(th * 0.5, Math.min(H - 6, Y(ty) + th * 0.25));
+      ctx.fillStyle = '#6b4226'; ctx.fillRect(X(tx) - 2, by - 5, 4, 8);
+      ctx.fillStyle = '#15803d';
+      for (let k = 0; k < 3; k++) { const w = 16 - k * 4; ctx.beginPath(); ctx.moveTo(X(tx), by - 12 - k * 9 - 10); ctx.lineTo(X(tx) - w, by - 6 - k * 9); ctx.lineTo(X(tx) + w, by - 6 - k * 9); ctx.closePath(); ctx.fill(); }
+      ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(X(tx), by - th, 2.5, 0, Math.PI * 2); ctx.fill();
     }
-    // коробки и подборы
-    for (const b of (map.boxes || [])) { ctx.fillStyle = '#facc15'; ctx.fillRect(X(b.x) - sc * 0.28, Y(b.y) - sc * 0.28, sc * 0.56, sc * 0.56); }
+    // припасы, автоматически размещённые сервером
+    (map.boxes || []).forEach((b, bi) => {
+      ctx.fillStyle = '#facc15'; ctx.fillRect(X(b.x) - sc * 0.3, Y(b.y) - sc * 0.3, sc * 0.6, sc * 0.6);
+      ctx.fillStyle = '#111827'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.34))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String.fromCharCode(65 + bi), X(b.x), Y(b.y));
+    });
     for (const p of (map.pickups || [])) {
-      ctx.fillStyle = p.type === 'open' ? '#22d3ee' : '#22c55e'; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), sc * 0.24, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#062016'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.24))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p.label, X(p.x), Y(p.y));
+      ctx.fillStyle = p.type === 'open' ? '#22d3ee' : '#22c55e'; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), sc * 0.3, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#062016'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.28))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p.label, X(p.x), Y(p.y));
     }
     const c = state.combat;
     if (c) {
