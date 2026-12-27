@@ -5,6 +5,8 @@
 #include "EllicBossGameMode.generated.h"
 
 class UMaterialInstanceDynamic;
+class ASkeletalMeshActor;
+class USkeletalMesh;
 
 /**
  * Режим «Босс против зала» на копии старой круглой VR-карты (/Game/levels/BossArena — копия /Game/tester).
@@ -41,6 +43,22 @@ private:
 	void RequestBossState();
 	void TeleportPilotToCenter();
 	void ApplySupplyVisuals();
+	void SyncHunterVisuals();
+
+	struct FBossHunterVis
+	{
+		FVector Rel = FVector::ZeroVector; // смещение от центра арены в см
+		float Yaw = 0.0f;
+		bool bAlive = true;
+		FString Hero;
+	};
+	TArray<FBossHunterVis> PendingHunters;
+	UPROPERTY()
+	TArray<TObjectPtr<ASkeletalMeshActor>> HunterActors;
+	UPROPERTY()
+	TObjectPtr<USkeletalMesh> HunterMesh;
+	float HunterModelScale = 0.27f;
+	float HunterFloorZ = 98.0f;
 
 	UPROPERTY()
 	TObjectPtr<APawn> CachedPawn;

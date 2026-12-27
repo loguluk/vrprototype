@@ -759,12 +759,19 @@ class HttpTests(unittest.TestCase):
         st = self.start_and_wait_playing([h, t], sim_forward=1.0)
         # Водим симулятор вперёд; пока ELLIC стоит, огонь заблокирован. Как только движение
         # подтверждено, нажимаем огонь турели заново: 2 попадания = цель 2.
-        t0 = time.time(); turret_yaw = 94.0
+        t0 = time.time()
         while time.time() - t0 < 4.0:
             self.sim(forward=1.0, turn=0, fire=False)
             st = self.poll(h, t)
-            moving = bool(st['combat'] and st['combat']['machine']['moving'])
-            self.act(t, 'turret_input', yaw=turret_yaw, fire=moving)
+            c = st.get('combat')
+            moving = bool(c and c['machine']['moving'])
+            if moving and c.get('hunters'):
+                # целимся в текущую позицию охотника (босс едет, прицел доворачивается)
+                hx, hy = c['hunters'][0]['x'], c['hunters'][0]['y']
+                yaw_now = math.degrees(math.atan2(hy - c['machine']['y'], hx - c['machine']['x']))
+                self.act(t, 'turret_input', yaw=yaw_now, fire=True)
+            else:
+                self.act(t, 'turret_input', yaw=94.0, fire=False)
             if st['phase'] == 'results':
                 break
             time.sleep(0.05)

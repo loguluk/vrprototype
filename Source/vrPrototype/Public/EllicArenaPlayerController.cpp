@@ -24,6 +24,14 @@
 #include "PXR_Plugin_Types.h"
 #endif
 
+// Масштаб старого робота-аватара: в Boss-режиме ELLIC меньше (1.4 м * 0.72 ≈ 1.0 м).
+static float GBossRobotHeightScale = 1.0f;
+
+void AEllicArenaPlayerController::SetBossRobotScale(float InScale)
+{
+	GBossRobotHeightScale = FMath::Clamp(InScale, 0.3f, 2.0f);
+}
+
 AEllicArenaPlayerController::AEllicArenaPlayerController()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -360,7 +368,7 @@ void AEllicArenaPlayerController::ApplyVRPawnAvatarPose(APawn* Pawn, bool bLocal
 			Mesh->SetOwnerNoSee(false);
 			if (!bLocalOwner && bHasPose)
 			{
-				constexpr float DesiredRobotHeight = 140.0f; // 1.4 m tall
+				const float DesiredRobotHeight = 140.0f * GBossRobotHeightScale; // 1.4 м обычно, ~1.0 м в Boss-режиме
 				float RobotScaleZ = 0.218f;
 				float FloorOffsetZ = 0.0f;
 				if (StaticMesh)

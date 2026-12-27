@@ -89,6 +89,8 @@ public:
 	/** Режим «Босс против зала»: локальный игрок на копии круглой карты — это старый VR-игрок (пилот ELLIC), а не серверный наблюдатель. */
 	void SetBossPilotLocal(bool bEnable) { bBossPilotLocal = bEnable; }
 	bool IsBossPilotLocal() const { return bBossPilotLocal; }
+	/** Уменьшение старого робота-аватара ELLIC в Boss-режиме (1.0 = старые 1.4 м). */
+	static void SetBossRobotScale(float InScale);
 
 private:
 	bool bBossPilotLocal = false;

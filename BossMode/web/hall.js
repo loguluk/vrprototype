@@ -615,52 +615,93 @@
     }
     const vx = hallBossVis.x, vy = hallBossVis.y, vyaw = hallBossVis.yaw;
     // ????????
+    // Охотники (стрелки) — человекоподобные маркеры с цветом героя, аватаром и полосой HP.
     for (const h of (c.hunters || [])) {
       const alive = h.alive && !h.inactive && h.online;
       const hero = (state.meta.heroes.find(x => x.id === h.hero) || { color: '#fb923c' });
-      ctx.globalAlpha = alive ? 1 : 0.4;
-      ctx.fillStyle = alive ? hero.color : '#64748b';
-      ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.46), 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#fb923c'; ctx.lineWidth = alive ? 3 : 1.5; ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(8, sc * 0.46), 0, Math.PI * 2); ctx.stroke();
+      const hx = X(h.x), hy = Y(h.y);
+      const sz = Math.max(8, sc * 0.62);
+      ctx.save();
+      ctx.globalAlpha = alive ? 1 : 0.38;
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.ellipse(hx, hy + sz * 0.52, sz * 0.5, sz * 0.17, 0, 0, Math.PI * 2); ctx.fill();
       if (alive) {
-        const a = h.yaw * Math.PI / 180;
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(X(h.x), Y(h.y)); ctx.lineTo(X(h.x) + Math.cos(a) * sc * 0.95, Y(h.y) + Math.sin(a) * sc * 0.95); ctx.stroke();
+        let gl = ctx.createRadialGradient(hx, hy, 1, hx, hy, sz * 1.4);
+        gl.addColorStop(0, 'rgba(251,146,60,.38)'); gl.addColorStop(1, 'rgba(251,146,60,0)');
+        ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(hx, hy, sz * 1.4, 0, Math.PI * 2); ctx.fill();
       }
-      const r = Math.max(10, Math.min(19, sc * 0.58));
-      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, state.meta), name: h.name }, X(h.x), Y(h.y) - sc * 1.3, r, 'hunters', state.meta);
-      ctx.font = `bold ${Math.max(10, Math.round(sc * 0.34))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      // ноги, корпус-броня, голова-шлем, винтовка
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(hx - sz * 0.26, hy + sz * 0.05, sz * 0.2, sz * 0.42); ctx.fillRect(hx + sz * 0.06, hy + sz * 0.05, sz * 0.2, sz * 0.42);
+      ctx.fillStyle = alive ? (hero.color || '#fb923c') : '#64748b';
+      roundRect(ctx, hx - sz * 0.34, hy - sz * 0.4, sz * 0.68, sz * 0.56, sz * 0.18); ctx.fill();
+      ctx.strokeStyle = 'rgba(8,14,26,.6)'; ctx.lineWidth = Math.max(1, sz * 0.07); ctx.stroke();
+      ctx.fillStyle = 'rgba(8,14,26,.5)'; roundRect(ctx, hx - sz * 0.2, hy - sz * 0.3, sz * 0.4, sz * 0.18, sz * 0.06); ctx.fill();
+      ctx.fillStyle = '#e2e8f0'; ctx.beginPath(); ctx.arc(hx, hy - sz * 0.62, sz * 0.24, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = alive ? (hero.color || '#fb923c') : '#64748b'; roundRect(ctx, hx - sz * 0.26, hy - sz * 0.82, sz * 0.52, sz * 0.2, sz * 0.09); ctx.fill();
+      ctx.fillStyle = '#0b1220'; ctx.fillRect(hx - sz * 0.16, hy - sz * 0.67, sz * 0.32, sz * 0.09);
+      const a = (h.yaw || 0) * Math.PI / 180;
+      ctx.strokeStyle = alive ? '#f8fafc' : '#94a3b8'; ctx.lineWidth = Math.max(1.6, sz * 0.14); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(hx - Math.cos(a) * sz * 0.1, hy - Math.sin(a) * sz * 0.1); ctx.lineTo(hx + Math.cos(a) * sz * 1.05, hy + Math.sin(a) * sz * 1.05); ctx.stroke();
+      ctx.fillStyle = alive ? '#facc15' : '#94a3b8'; ctx.beginPath(); ctx.arc(hx + Math.cos(a) * sz * 1.15, hy + Math.sin(a) * sz * 1.15, Math.max(1.5, sz * 0.12), 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      // аватар и позывной с номером над стрелком
+      const r = Math.max(8, Math.min(15, sc * 0.5));
+      const avY = hy - sz * 1.45 - r;
+      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, state.meta), name: h.name }, hx, avY, r, 'hunters', state.meta);
+      ctx.font = `bold ${Math.max(10, Math.round(sc * 0.42))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
       const fullName = `${h.name} #${h.num}`;
-      const nm = fullName.length > 14 ? fullName.slice(0, 13) + '?' : fullName;
-      const tw = ctx.measureText(nm).width + 8;
-      ctx.fillStyle = 'rgba(6,11,22,.75)'; ctx.fillRect(X(h.x) - tw / 2, Y(h.y) - sc * 1.3 + r + 1, tw, Math.max(12, sc * 0.42));
-      ctx.fillStyle = '#fff'; ctx.fillText(nm, X(h.x), Y(h.y) - sc * 1.3 + r + Math.max(12, sc * 0.42) + 1);
+      const nm = fullName.length > 14 ? fullName.slice(0, 13) + '…' : fullName;
+      const tw = ctx.measureText(nm).width + 10;
+      ctx.fillStyle = 'rgba(6,11,22,.82)'; roundRect(ctx, hx - tw / 2, avY - r - 16, tw, 15, 5); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(nm, hx, avY - r - 2);
       if (alive) {
+        const hpW = sz * 1.25, hpX = hx - hpW / 2, hpY = hy + sz * 0.62;
+        const hpH = Math.max(4, sz * 0.2);
+        ctx.fillStyle = 'rgba(6,11,22,.75)'; roundRect(ctx, hpX - 1, hpY - 1, hpW + 2, hpH + 2, 3); ctx.fill();
         ctx.fillStyle = h.hp > 1 ? '#22c55e' : '#ef4444';
-        ctx.fillRect(X(h.x) - sc * 0.45, Y(h.y) + sc * 0.66, sc * 0.9 * (h.hp / Math.max(1, h.hp === 2 ? 2 : h.max_hp)), Math.max(3, sc * 0.1));
+        roundRect(ctx, hpX, hpY, Math.max(2, hpW * (h.hp / Math.max(1, h.max_hp))), hpH, 2); ctx.fill();
       }
       ctx.globalAlpha = 1;
     }
-    // ???? ELLIC ? ?????? VR-?????; ??? ???????? ???????? ?? Unreal 20 ??? ? ???????
-    const mx = X(vx), my = Y(vy), mr = Math.max(14, sc * 1.05);
-    ctx.fillStyle = m.moving ? '#1d4ed8' : '#334155';
-    ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#b91c1c'; ctx.beginPath(); ctx.arc(mx, my, mr * 0.5, 0, Math.PI * 2); ctx.fill();
+    // Босс ELLIC — старый VR-игрок (движется из Unreal 20 раз в секунду); уменьшенный значок-мех.
+    const mx = X(vx), my = Y(vy), mr = Math.max(8, sc * 0.62);
     const ma = vyaw * Math.PI / 180;
-    ctx.strokeStyle = '#facc15'; ctx.lineWidth = 5; ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(ma) * mr * 2.1, my + Math.sin(ma) * mr * 2.1); ctx.stroke();
-    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(mx + Math.cos(ma) * mr * 2.1, my + Math.sin(ma) * mr * 2.1, Math.max(4, sc * 0.18), 0, Math.PI * 2); ctx.fill();
-    // ??????? ??????? ? ??? ??? ??????? ? ??????????? ? ELLIC
+    ctx.save();
+    let mg = ctx.createRadialGradient(mx, my, 1, mx, my, mr * 2.3);
+    mg.addColorStop(0, m.moving ? 'rgba(56,189,248,.4)' : 'rgba(56,189,248,.22)'); mg.addColorStop(1, 'rgba(56,189,248,0)');
+    ctx.fillStyle = mg; ctx.beginPath(); ctx.arc(mx, my, mr * 2.3, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(mx + 1, my + mr * 0.35, mr * 1.15, mr * 0.75, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.translate(mx, my); ctx.rotate(ma);
+    // опоры и наплечные орудия (вид сверху)
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, -mr * 0.95, -mr * 0.28, mr * 0.48, mr * 0.56, mr * 0.16); ctx.fill();
+    roundRect(ctx, mr * 0.47, -mr * 0.28, mr * 0.48, mr * 0.56, mr * 0.16); ctx.fill();
+    ctx.fillStyle = '#64748b';
+    roundRect(ctx, -mr * 0.35, -mr * 0.98, mr * 0.7, mr * 0.34, mr * 0.12); ctx.fill();
+    roundRect(ctx, -mr * 0.35, mr * 0.64, mr * 0.7, mr * 0.34, mr * 0.12); ctx.fill();
+    ctx.fillStyle = '#f59e0b';
+    ctx.fillRect(mr * 0.95, -mr * 0.13, mr * 0.34, mr * 0.26); ctx.fillRect(-mr * 1.29, -mr * 0.13, mr * 0.34, mr * 0.26); ctx.fill();
+    let bg2 = ctx.createLinearGradient(-mr, -mr, mr, mr);
+    bg2.addColorStop(0, m.moving ? '#60a5fa' : '#64748b'); bg2.addColorStop(0.55, '#334155'); bg2.addColorStop(1, '#111827');
+    ctx.fillStyle = bg2; ctx.beginPath(); ctx.arc(0, 0, mr, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = Math.max(2, mr * 0.24); ctx.stroke();
+    ctx.fillStyle = '#b91c1c'; roundRect(ctx, mr * 0.05, -mr * 0.36, mr * 0.52, mr * 0.72, mr * 0.16); ctx.fill();
+    ctx.fillStyle = 'rgba(56,189,248,.95)'; roundRect(ctx, -mr * 0.55, -mr * 0.22, mr * 0.36, mr * 0.44, mr * 0.12); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = '#facc15'; ctx.lineWidth = Math.max(2.5, mr * 0.32); ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(mx + Math.cos(ma) * mr * 0.9, my + Math.sin(ma) * mr * 0.9); ctx.lineTo(mx + Math.cos(ma) * mr * 2.6, my + Math.sin(ma) * mr * 2.6); ctx.stroke();
+    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(mx + Math.cos(ma) * mr * 2.6, my + Math.sin(ma) * mr * 2.6, Math.max(2.5, mr * 0.22), 0, Math.PI * 2); ctx.fill();
     const crew = [];
-    if (m.pilot) crew.push({ p: m.pilot, text: '?????' });
+    if (m.pilot) crew.push({ p: m.pilot, text: 'Пилот' });
     for (const t of (m.turrets || [])) if (t.active !== false && t.profile) {
-      crew.push({ p: t.profile, text: '?????? ' + (t.seat + 1) });
+      crew.push({ p: t.profile, text: 'Турель ' + (t.seat + 1) });
       const ta = t.yaw * Math.PI / 180;
       ctx.strokeStyle = 'rgba(56,189,248,.5)'; ctx.lineWidth = 2; ctx.setLineDash([6, 4]);
       ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(ta) * mr * 2.6, my + Math.sin(ta) * mr * 2.6); ctx.stroke(); ctx.setLineDash([]);
     }
-    const cr = Math.max(10, Math.min(20, sc * 0.55));
-    const slot = Math.max(cr * 2.5, Math.min(62, (W - 2 * cr - 24) / Math.max(1, crew.length)));
-    const rowY = Math.max(cr + 20, my - mr - cr - 24);
+    const cr = Math.max(8, Math.min(13, sc * 0.42));
+    const slot = Math.max(cr * 2.8, Math.min(58, (W - 2 * cr - 24) / Math.max(1, crew.length)));
+    const rowY = Math.max(cr + 30, my - mr - cr - 24);
     if (crew.length) {
       ctx.strokeStyle = 'rgba(125,211,252,.45)'; ctx.lineWidth = 1.5;
       crew.forEach((it, i) => {

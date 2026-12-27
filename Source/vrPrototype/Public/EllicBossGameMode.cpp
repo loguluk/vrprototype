@@ -3,7 +3,10 @@
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/SkeletalMesh.h"
+#include "Animation/SkeletalMeshActor.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EllicArenaGameState.h"
@@ -134,6 +137,8 @@ void AEllicBossGameMode::BeginPlay()
 		GS->ForceNetUpdate();
 	}
 
+	// В Boss-режиме старый робот-аватар ELLIC меньше: 1.4 м * 0.72 ≈ 1.0 м.
+	AEllicArenaPlayerController::SetBossRobotScale(0.72f);
 	bNoBrowser = FParse::Param(FCommandLine::Get(), TEXT("BossNoBrowser"));
 	StartBossWebServer();
 	UE_LOG(LogTemp, Display, TEXT("EllicBoss: Unreal Boss bridge started on copy of old round VR map; hall=%s, noBrowser=%d"), BossHallUrl, bNoBrowser ? 1 : 0);
@@ -272,6 +277,83 @@ void AEllicBossGameMode::ApplySupplyVisuals()
 		PendingSupplyBoxes.Num(), PendingSupplySafe.Num(), PendingSupplyOpen.Num());
 }
 
+void AEllicBossGameMode::SyncHunterVisuals()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+	if (!HunterMesh)
+	{
+		// Нормальная модель стрелка (человеческий персонаж), а не куб: скелетный меш Player.
+		HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player.Player")));
+		if (!HunterMesh)
+		{
+			HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player")));
+		}
+		if (HunterMesh)
+		{
+			const FBoxSphereBounds B = HunterMesh->GetBounds();
+			const float NativeHeight = FMath::Max(B.BoxExtent.Z * 2.0f, 1.0f);
+			HunterModelScale = 175.0f / NativeHeight; // рост стрелка ~1.75 м
+			HunterFloorZ = -(B.Origin.Z - B.BoxExtent.Z) * HunterModelScale; // ступни на полу арены
+			UE_LOG(LogTemp, Display, TEXT("EllicBoss: hunter character model loaded (%s), height=%.0f cm, scale=%.3f"),
+				*HunterMesh->GetName(), NativeHeight * HunterModelScale, HunterModelScale);
+		}
+	}
+	const int32 Want = PendingHunters.Num();
+	while (HunterActors.Num() < Want)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		ASkeletalMeshActor* A = World->SpawnActor<ASkeletalMeshActor>(ASkeletalMeshActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		if (!A)
+		{
+			break;
+		}
+		USkeletalMeshComponent* Comp = A->GetSkeletalMeshComponent();
+		if (Comp)
+		{
+			Comp->SetMobility(EComponentMobility::Movable);
+			if (HunterMesh)
+			{
+				Comp->SetSkeletalMesh(HunterMesh);
+			}
+			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			Comp->SetGenerateOverlapEvents(false);
+			Comp->SetCastShadow(true);
+		}
+		A->SetActorScale3D(FVector(HunterModelScale));
+		A->SetActorHiddenInGame(true);
+		HunterActors.Add(A);
+	}
+	while (HunterActors.Num() > Want)
+	{
+		AActor* A = HunterActors.Pop();
+		if (IsValid(A))
+		{
+			A->Destroy();
+		}
+	}
+	const FVector Center = GetArenaGS() ? GetArenaGS()->ArenaCenter : EllicArenaConst::DefaultCenter();
+	for (int32 i = 0; i < Want && i < HunterActors.Num(); ++i)
+	{
+		ASkeletalMeshActor* A = HunterActors[i];
+		if (!IsValid(A))
+		{
+			continue;
+		}
+		const FBossHunterVis& H = PendingHunters[i];
+		A->SetActorHiddenInGame(!H.bAlive);
+		if (H.bAlive)
+		{
+			const FVector Loc(Center.X + H.Rel.X, Center.Y + H.Rel.Y, Center.Z + HunterFloorZ);
+			A->SetActorLocationAndRotation(Loc, FRotator(0.0f, H.Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
+}
+
 void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool bFire)
 {
 	if (PoseInFlight >= 3)
@@ -352,6 +434,7 @@ void AEllicBossGameMode::RequestBossState()
 		}
 		StateAppliedSeq = Seq;
 		const TSharedPtr<FJsonObject>& St = *StatePtr;
+		double ArenaMapCX = 16.0, ArenaMapCY = 12.0;
 
 		// Припасы: HTML-сервер сам размещает их на круге; синхронизируем маркеры в Unreal.
 		const TSharedPtr<FJsonObject>* MapPtr = nullptr;
@@ -361,6 +444,7 @@ void AEllicBossGameMode::RequestBossState()
 			double MCX = 16.0, MCY = 12.0;
 			Mp->TryGetNumberField(TEXT("cx"), MCX);
 			Mp->TryGetNumberField(TEXT("cy"), MCY);
+			ArenaMapCX = MCX; ArenaMapCY = MCY;
 			auto ReadPoints = [&Mp, MCX, MCY](const TCHAR* Field, TArray<FVector>& Out, const TCHAR* OnlyType) -> FString
 			{
 				Out.Reset();
@@ -432,6 +516,36 @@ void AEllicBossGameMode::RequestBossState()
 		if (St->TryGetObjectField(TEXT("combat"), CombatPtr) && CombatPtr && (*CombatPtr).IsValid())
 		{
 			const TSharedPtr<FJsonObject>& C = *CombatPtr;
+
+			// Охотники (стрелки) из HTML: в Unreal они отображаются нормальными моделями персонажей.
+			PendingHunters.Reset();
+			const TArray<TSharedPtr<FJsonValue>>* HArr = nullptr;
+			if (C->TryGetArrayField(TEXT("hunters"), HArr) && HArr)
+			{
+				for (const TSharedPtr<FJsonValue>& HV : *HArr)
+				{
+					const TSharedPtr<FJsonObject>* HObjPtr = nullptr;
+					if (!HV.IsValid() || !HV->TryGetObject(HObjPtr) || !HObjPtr || !(*HObjPtr).IsValid())
+					{
+						continue;
+					}
+					const TSharedPtr<FJsonObject>& HO = *HObjPtr;
+					double HX = ArenaMapCX, HY = ArenaMapCY, HYaw = 0.0;
+					HO->TryGetNumberField(TEXT("x"), HX);
+					HO->TryGetNumberField(TEXT("y"), HY);
+					HO->TryGetNumberField(TEXT("yaw"), HYaw);
+					bool bAlive = true, bInactive = false;
+					HO->TryGetBoolField(TEXT("alive"), bAlive);
+					HO->TryGetBoolField(TEXT("inactive"), bInactive);
+					FBossHunterVis Vis;
+					Vis.Rel = FVector((HX - ArenaMapCX) * 100.0, (HY - ArenaMapCY) * 100.0, 0.0);
+					Vis.Yaw = static_cast<float>(HYaw);
+					Vis.bAlive = bAlive && !bInactive;
+					HO->TryGetStringField(TEXT("hero"), Vis.Hero);
+					PendingHunters.Add(Vis);
+				}
+			}
+
 			const TSharedPtr<FJsonObject>* MachinePtr = nullptr;
 			double Armor = 0, MaxArmor = 0, Hull = 0, MaxHull = 0, CrewScore = 0, HunterScore = 0, TimeLeft = 0;
 			int32 PilotMag = 0, PilotMaxMag = 0;
@@ -525,6 +639,7 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		bSupplyUpdatePending = false;
 		ApplySupplyVisuals();
 	}
+	SyncHunterVisuals();
 
 	AEllicArenaGameState* GS = GetArenaGS();
 	const FVector Center = GS ? GS->ArenaCenter : EllicArenaConst::DefaultCenter();
