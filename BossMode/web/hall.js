@@ -149,7 +149,8 @@
     }
     html += `<div class="hallGrid">`;
     // Сервер
-    html += `<div class="machineCard"><h2>Сервер</h2>
+    html += `<div class="machineCard"><h2>Сервер: ПК + Unreal</h2>
+      <div class="small muted">BossMode/server.py и карта Unreal работают на ПК; телефоны и шлем — только клиенты</div>
       <div class="small">Сеть: <b>${B.esc(op.config.wifi_ssid)}</b> (${B.esc(op.config.wifi_security)})</div>
       <div class="small">Адрес страницы: <b>${B.esc(op.network.game_url)}</b></div>
       <div class="small">Пилот (vrPrototype Unreal / ПК-симулятор): ${op.sim_enabled ? (op.sim_connected ? `<span class="chip crew">${op.sim_source === 'unreal' ? 'Unreal на связи' : 'симулятор на связи'}</span>` : '<span class="chip hunters">не подключён</span>') : 'выключен'}</div>
@@ -616,6 +617,7 @@
     const vx = hallBossVis.x, vy = hallBossVis.y, vyaw = hallBossVis.yaw;
     // ????????
     // Охотники (стрелки) — человекоподобные маркеры с цветом героя, аватаром и полосой HP.
+    const hunterLabelRects = [];
     for (const h of (c.hunters || [])) {
       const alive = h.alive && !h.inactive && h.online;
       const hero = (state.meta.heroes.find(x => x.id === h.hero) || { color: '#fb923c' });
@@ -629,9 +631,14 @@
         gl.addColorStop(0, 'rgba(251,146,60,.38)'); gl.addColorStop(1, 'rgba(251,146,60,0)');
         ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(hx, hy, sz * 1.4, 0, Math.PI * 2); ctx.fill();
       }
+      // походка: ноги шагают по снегу, тело слегка покачивается (игрок идёт, а не летит)
+      const walk = alive && h.moving ? Math.sin((ts || 0) / 75 + (h.num || 0)) : 0;
+      const bob = alive ? Math.abs(walk) * sz * 0.06 : 0;
+      ctx.translate(0, -bob);
       // ноги, корпус-броня, голова-шлем, винтовка
       ctx.fillStyle = '#1e293b';
-      ctx.fillRect(hx - sz * 0.26, hy + sz * 0.05, sz * 0.2, sz * 0.42); ctx.fillRect(hx + sz * 0.06, hy + sz * 0.05, sz * 0.2, sz * 0.42);
+      ctx.fillRect(hx - sz * 0.26, hy + sz * 0.05, sz * 0.2, sz * 0.42 + walk * sz * 0.09);
+      ctx.fillRect(hx + sz * 0.06, hy + sz * 0.05, sz * 0.2, sz * 0.42 - walk * sz * 0.09);
       ctx.fillStyle = alive ? (hero.color || '#fb923c') : '#64748b';
       roundRect(ctx, hx - sz * 0.34, hy - sz * 0.4, sz * 0.68, sz * 0.56, sz * 0.18); ctx.fill();
       ctx.strokeStyle = 'rgba(8,14,26,.6)'; ctx.lineWidth = Math.max(1, sz * 0.07); ctx.stroke();
@@ -646,14 +653,38 @@
       ctx.restore();
       // аватар и позывной с номером над стрелком
       const r = Math.max(8, Math.min(15, sc * 0.5));
-      const avY = hy - sz * 1.45 - r;
+      // аватар сидит прямо на шлеме (не «парит» высоко над игроком) + короткий указатель
+      const avY = hy - bob - sz * 0.86 - r - 1;
+      ctx.strokeStyle = alive ? 'rgba(251,146,60,.65)' : 'rgba(148,163,184,.45)'; ctx.lineWidth = Math.max(1, sz * 0.08);
+      ctx.beginPath(); ctx.moveTo(hx, hy - bob - sz * 0.82); ctx.lineTo(hx, avY + r); ctx.stroke();
+      if (walk) {
+        ctx.fillStyle = 'rgba(226,242,255,.55)';
+        for (let k = 0; k < 3; k++) {
+          const ph = ((ts || 0) / 160 + k / 3) % 1;
+          ctx.globalAlpha = (1 - ph) * 0.55;
+          ctx.beginPath(); ctx.arc(hx + (k - 1) * sz * 0.35, hy + sz * 0.5 - ph * sz * 0.25, Math.max(1, sz * 0.1 * (1 + ph)), 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+      }
       B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, state.meta), name: h.name }, hx, avY, r, 'hunters', state.meta);
       ctx.font = `bold ${Math.max(10, Math.round(sc * 0.42))}px system-ui,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
       const fullName = `${h.name} #${h.num}`;
       const nm = fullName.length > 14 ? fullName.slice(0, 13) + '…' : fullName;
       const tw = ctx.measureText(nm).width + 10;
-      ctx.fillStyle = 'rgba(6,11,22,.82)'; roundRect(ctx, hx - tw / 2, avY - r - 16, tw, 15, 5); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.fillText(nm, hx, avY - r - 2);
+      // если подписи двух стрелков рядом перекрываются — разносим по вертикали с коротким указателем
+      let plateY = avY - r - 16;
+      for (let tries = 0; tries < 4; tries++) {
+        const hit = hunterLabelRects.find(q => !(hx + tw / 2 < q.x || hx - tw / 2 > q.x + q.w || plateY + 15 < q.y || plateY > q.y + q.h));
+        if (!hit) break;
+        plateY = hit.y - 17;
+      }
+      hunterLabelRects.push({ x: hx - tw / 2, y: plateY, w: tw, h: 15 });
+      if (plateY < avY - r - 17) {
+        ctx.strokeStyle = 'rgba(226,232,240,.5)'; ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(hx, avY - r); ctx.lineTo(hx, plateY + 15); ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(6,11,22,.82)'; roundRect(ctx, hx - tw / 2, plateY, tw, 15, 5); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(nm, hx, plateY + 13);
       if (alive) {
         const hpW = sz * 1.25, hpX = hx - hpW / 2, hpY = hy + sz * 0.62;
         const hpH = Math.max(4, sz * 0.2);
@@ -701,7 +732,7 @@
     }
     const cr = Math.max(8, Math.min(13, sc * 0.42));
     const slot = Math.max(cr * 2.8, Math.min(58, (W - 2 * cr - 24) / Math.max(1, crew.length)));
-    const rowY = Math.max(cr + 30, my - mr - cr - 24);
+    const rowY = Math.max(cr + 28, my - mr - cr + 4);
     if (crew.length) {
       ctx.strokeStyle = 'rgba(125,211,252,.45)'; ctx.lineWidth = 1.5;
       crew.forEach((it, i) => {

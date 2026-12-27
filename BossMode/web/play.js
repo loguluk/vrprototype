@@ -619,7 +619,7 @@
     const yaw = yawDeg * Math.PI / 180;
     const fovDeg = 78, halfFov = fovDeg * Math.PI / 360;
     const tanHalf = Math.tan(halfFov);
-    const horizon = H * 0.5, floorK = H * 0.45;
+    const horizon = H * 0.5;
     const focal = (W * 0.5) / tanHalf;
     // ??????? ????? ?????? VR-????? vrPrototype: ????? (cx,cy), ?????? 10 ?, ???????? 1.15 ?, ???? (cx, cy?15.5)
     const cx = map.cx != null ? map.cx : 16, cy = map.cy != null ? map.cy : 12;
@@ -722,11 +722,13 @@
       const cam = Math.tan(relRad) / tanHalf;
       const sx = (cam + 1) * 0.5 * W;
       if (sx < -W * 0.45 || sx > W * 1.45) continue;
-      const scale = floorK / Math.max(0.3, sp.dist);
-      const bottom = horizon + floorK / Math.max(0.3, sp.dist);
+      // Единая проекция с полом: ступни на полу (horizon + eye*focal/dist), размер = focal/dist.
+      // Раньше размер и низ спрайта считались от H*0.45 и не совпадали с проекцией пола — игроки «парили».
+      const scale = focal / Math.max(0.3, sp.dist);
+      const bottom = horizon + (eye * focal) / Math.max(0.3, sp.dist);
       if (sp.kind === 'tree') { drawTreeSprite(ctx, sx, bottom, scale); continue; }
       if (sp.kind === 'machine') drawMachine(ctx, sx, bottom, scale, sp.data, meta, (role.type === 'hunter'));
-      else if (sp.kind === 'hunter') drawHunterSprite(ctx, sx, bottom, scale, sp.data, meta);
+      else if (sp.kind === 'hunter') drawHunterSprite(ctx, sx, bottom, scale, sp.data, meta, ts);
       else if (sp.kind === 'box') drawBoxSprite(ctx, sx, bottom, scale, sp.data, ts, state);
       else if (sp.kind === 'pickup') drawPickupSprite(ctx, sx, bottom, scale, sp.data, ts, state, localMe);
       drawLabelsForSprite(ctx, sp, sx, bottom, scale, W, H, meta, role, state, ts);
@@ -759,39 +761,45 @@
   function drawLabelsForSprite(ctx, sp, sx, bottom, scale, W, H, meta, role, state, ts) {
     if (sp.kind === 'hunter') {
       const h = sp.data;
-      const r = Math.max(9, Math.min(20, scale * 0.34));
-      const ly = Math.max(r + 4, bottom - 1.78 * scale - r - 8);
-      if (ly > H * 0.75) return;
+      const r = Math.max(9, Math.min(17, scale * 0.22));
+      const topY = bottom - 1.5 * scale;
+      const ay = Math.max(r + 2, topY - r - 4);
+      if (ay + r > H * 0.92) return;
       const fullName = `${h.name} #${h.num}`;
       const lbl = fullName.length > 15 ? fullName.slice(0, 14) + '…' : fullName;
       ctx.save();
-      ctx.font = 'bold 11px system-ui,sans-serif'; ctx.textAlign = 'center';
-      const tw = Math.max(ctx.measureText(lbl).width + 10, r * 2 + 6);
-      ctx.fillStyle = 'rgba(6,11,22,.72)';
-      roundRect(ctx, sx - tw / 2, ly - r - 4, tw, r * 2 + 20, 8); ctx.fill();
-      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, meta), name: h.name }, sx, ly + r * 0.2, r, 'hunters', meta);
-      ctx.fillStyle = '#fff'; ctx.font = 'bold 10px system-ui,sans-serif'; ctx.textBaseline = 'top';
-      ctx.fillText(lbl, sx, ly + r + 2);
+      // короткий указатель от шлема к аватару: аватар над головой, а не «парит» отдельно
+      ctx.strokeStyle = 'rgba(251,146,60,.7)'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(sx, topY); ctx.lineTo(sx, ay + r); ctx.stroke();
+      B.drawAvatar(ctx, { avatar: h.avatar, avatar_url: h.avatar_url, std_avatar: h.std_avatar, std_info: B.avatarInfo(h, meta), name: h.name }, sx, ay, r, 'hunters', meta);
+      ctx.font = 'bold 10px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      const tw = ctx.measureText(lbl).width + 10;
+      ctx.fillStyle = 'rgba(6,11,22,.78)';
+      roundRect(ctx, sx - tw / 2, ay - r - 17, tw, 14, 4); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(lbl, sx, ay - r - 4);
       ctx.restore();
     } else if (sp.kind === 'machine' && role.type === 'hunter') {
       const m = sp.data;
-      const r = Math.max(10, Math.min(19, scale * 0.2));
-      const baseY = Math.max(r + 4, bottom - 2.55 * scale - r - 8);
+      const r = Math.max(10, Math.min(19, scale * 0.17));
+      const cabTop = bottom - 1.34 * scale;
+      const ay = Math.max(r + 4, cabTop - r - 14);
       const items = [];
       if (m.pilot) items.push({ p: m.pilot, team: 'crew', text: 'Пилот' });
       for (const t of (m.turrets || [])) { if (t.active !== false && t.profile) items.push({ p: t.profile, team: 'crew', text: 'Турель ' + (t.seat + 1) }); }
-      const gap = r * 2 + 28;
+      const gap = r * 2 + 22;
       ctx.save(); ctx.textAlign = 'center';
+      const n = items.length;
       items.forEach((it, i) => {
-        const x = sx + (i - (items.length - 1) / 2) * gap;
+        const x = sx + (i - (n - 1) / 2) * gap;
         if (x < -20 || x > W + 20) return;
-        ctx.font = 'bold 10px system-ui,sans-serif';
-        const lbl = it.text;
-        ctx.fillStyle = 'rgba(6,11,22,.72)';
-        const tw = Math.max(ctx.measureText(lbl).width + 10, r * 2 + 6);
-        roundRect(ctx, x - tw / 2, baseY - r - 4, tw, r * 2 + 19, 8); ctx.fill();
-        B.drawAvatar(ctx, it.p, x, baseY + r * 0.15, r, it.team, meta);
-        ctx.fillStyle = '#fff'; ctx.textBaseline = 'top'; ctx.fillText(lbl, x, baseY + r + 1);
+        // указатель от кабины ELLIC к аватару члена экипажа
+        ctx.strokeStyle = 'rgba(125,211,252,.55)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(sx + (i - (n - 1) / 2) * Math.min(gap, 26), cabTop); ctx.lineTo(x, ay + r); ctx.stroke();
+        B.drawAvatar(ctx, it.p, x, ay, r, it.team, meta);
+        ctx.font = 'bold 10px system-ui,sans-serif'; ctx.textBaseline = 'bottom';
+        const lbl = it.text, tw = Math.max(ctx.measureText(lbl).width + 10, r * 2 + 4);
+        ctx.fillStyle = 'rgba(6,11,22,.78)'; roundRect(ctx, x - tw / 2, ay - r - 16, tw, 14, 4); ctx.fill();
+        ctx.fillStyle = '#fff'; ctx.fillText(lbl, x, ay - r - 3);
       });
       ctx.restore();
     }
@@ -861,7 +869,7 @@
     }
     ctx.restore();
   }
-  function drawHunterSprite(ctx, sx, bottom, scale, h, meta) {
+  function drawHunterSprite(ctx, sx, bottom, scale, h, meta, ts) {
     // ???????-??????? ? ?????????? ???????????????? ?????? ? ????? ????? (?? ???).
     const u = scale;
     const hero = (meta.heroes || []).find(x => x.id === h.hero) || { color: '#ff8a3d', id: 'iskra' };
@@ -870,20 +878,34 @@
     const bw = 0.5 * u * bulky, legH = 0.62 * u, torsoH = 0.58 * u, headR = 0.16 * u;
     const torsoBottom = bottom - legH, torsoTop = torsoBottom - torsoH;
     const headY = torsoTop - headR * 0.75;
+    const stride = h.moving ? Math.sin((ts || 0) / 70 + (h.num || 0)) : 0;
+    const bob = h.moving ? Math.abs(stride) * 0.02 * u : 0;
     ctx.save();
-    // ????
+    // тень на снегу — персонаж стоит на полу, а не парит
     const sg = ctx.createRadialGradient(sx, bottom, 1, sx, bottom, 0.42 * u);
     sg.addColorStop(0, 'rgba(0,0,0,.5)'); sg.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = sg; ctx.beginPath(); ctx.ellipse(sx, bottom, 0.42 * u, 0.1 * u, 0, 0, Math.PI * 2); ctx.fill();
-    // ????: ?????, ???????????, ???????
+    // снежная пыль из-под ботинок при ходьбе
+    if (h.moving) {
+      ctx.fillStyle = 'rgba(226,242,255,.6)';
+      for (let k = 0; k < 4; k++) {
+        const ph = (((ts || 0) / 150) + k / 4 + (h.num || 0) * 0.17) % 1;
+        ctx.globalAlpha = (1 - ph) * 0.55;
+        ctx.beginPath(); ctx.arc(sx + (k - 1.5) * 0.16 * u, bottom - ph * 0.12 * u, Math.max(1, u * 0.05 * (1 + ph)), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+    ctx.translate(0, -bob);
+    // ноги: шагают при движении (ботинок поднимается по очереди)
     for (const sgn of [-1, 1]) {
       const lx = sx + sgn * 0.12 * u * bulky;
+      const lift = Math.max(0, sgn * stride) * 0.05 * u;
       let lg = ctx.createLinearGradient(lx - 0.08 * u, 0, lx + 0.08 * u, 0);
       lg.addColorStop(0, '#131c2c'); lg.addColorStop(0.5, '#334155'); lg.addColorStop(1, '#0f172a');
-      ctx.fillStyle = lg; roundRect(ctx, lx - 0.085 * u, torsoBottom, 0.17 * u, legH - 0.04 * u, 0.05 * u); ctx.fill();
-      ctx.fillStyle = hc; roundRect(ctx, lx - 0.075 * u, bottom - legH * 0.52, 0.15 * u, 0.11 * u, 0.035 * u); ctx.fill();
-      ctx.fillStyle = '#0b1220'; roundRect(ctx, lx - 0.105 * u + sgn * 0.015 * u, bottom - 0.1 * u, 0.21 * u, 0.1 * u, 0.04 * u); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.fillRect(lx - 0.08 * u, bottom - 0.085 * u, 0.16 * u, 0.02 * u);
+      ctx.fillStyle = lg; roundRect(ctx, lx - 0.085 * u, torsoBottom, 0.17 * u, Math.max(0.2 * u, legH - 0.04 * u - lift), 0.05 * u); ctx.fill();
+      ctx.fillStyle = hc; roundRect(ctx, lx - 0.075 * u, bottom - lift - legH * 0.52, 0.15 * u, 0.11 * u, 0.035 * u); ctx.fill();
+      ctx.fillStyle = '#0b1220'; roundRect(ctx, lx - 0.105 * u + sgn * 0.015 * u, bottom - lift - 0.1 * u, 0.21 * u, 0.1 * u, 0.04 * u); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.2)'; ctx.fillRect(lx - 0.08 * u, bottom - lift - 0.085 * u, 0.16 * u, 0.02 * u);
     }
     // ???? ? ??????????
     ctx.fillStyle = '#111827'; roundRect(ctx, sx - bw * 0.55, torsoBottom - 0.1 * u, bw * 1.1, 0.12 * u, 0.03 * u); ctx.fill();

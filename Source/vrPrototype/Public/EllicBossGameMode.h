@@ -7,6 +7,7 @@
 class UMaterialInstanceDynamic;
 class ASkeletalMeshActor;
 class USkeletalMesh;
+class UTexture2D;
 
 /**
  * Режим «Босс против зала» на копии старой круглой VR-карты (/Game/levels/BossArena — копия /Game/tester).
@@ -14,8 +15,9 @@ class USkeletalMesh;
  * Старая карта /Game/tester не изменяется. На копии используется тот же старый VR-игрок (VRPawn,
  * AEllicArenaPlayerController, круглая арена AEllicArenaVisuals), но в Boss-режиме он играет роль
  * босса ELLIC и связан с HTML-сервером BossMode:
- *  - при старте карты поднимает BossMode/server.py (если порт 8080 ещё не обслуживается)
+ *  - при старте карты на ПК поднимает BossMode/server.py (если порт 8080 ещё не обслуживается)
  *    и открывает экран зала http://127.0.0.1:8080/hall (отключается флагом -BossNoBrowser);
+ *    сервер и Unreal-хост работают на ПК, шлем/телефоны — только клиенты (-BossServer=IP:8080 для сети);
  *  - каждый тик отправляет позу старого VR-игрока (X/Y в сетке 32x24, yaw) и огонь на POST /api/pilot/pose;
  *  - HTML-сервер использует эти данные как управление ELLIC (броня, корпус, коробки, турели, рейтинг);
  *  - на экране пилота показывает текущее состояние раунда из /api/sim_state.
@@ -44,6 +46,14 @@ private:
 	void TeleportPilotToCenter();
 	void ApplySupplyVisuals();
 	void SyncHunterVisuals();
+	FString HallUrl() const { return BossServerBase + TEXT("/hall"); }
+	FString PoseUrl() const { return BossServerBase + TEXT("/api/pilot/pose"); }
+	FString StateUrl() const { return BossServerBase + TEXT("/api/sim_state"); }
+	FString HallCheckUrl() const { return BossServerBase + TEXT("/api/hall"); }
+
+	// Сервер HTML-части и Unreal-хост работают на ПК (по умолчанию 127.0.0.1:8080).
+	// Для сетевого клиента/шлема можно задать -BossServer=192.168.x.x:8080; шлем сам сервер не поднимает.
+	FString BossServerBase = TEXT("http://127.0.0.1:8080");
 
 	struct FBossHunterVis
 	{
@@ -57,6 +67,10 @@ private:
 	TArray<TObjectPtr<ASkeletalMeshActor>> HunterActors;
 	UPROPERTY()
 	TObjectPtr<USkeletalMesh> HunterMesh;
+	UPROPERTY()
+	TObjectPtr<UTexture2D> HunterAlbedo;
+	UPROPERTY()
+	TObjectPtr<UTexture2D> HunterAlbedoNcl;
 	float HunterModelScale = 0.27f;
 	float HunterFloorZ = 98.0f;
 
@@ -104,6 +118,6 @@ private:
 	bool bNeedPilotReset = true;
 
 	// Последнее состояние, полученное из HTML-сервера (для HUD пилота).
-	FString HudLine1 = TEXT("Ожидание связи с локальным сервером http://127.0.0.1:8080/hall ...");
+	FString HudLine1 = TEXT("Ожидание связи с сервером на ПК (Unreal + BossMode/server.py) ...");
 	FString HudLine2 = TEXT("Пилот: старый VR-игрок (vrPrototype) — босс ELLIC");
 };

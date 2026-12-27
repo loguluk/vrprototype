@@ -65,47 +65,59 @@
     const c = state.combat;
     if (c) {
       const m = c.machine;
-      // охотники
+      // охотники (человечки сверху: голова, корпус, ноги; без «парящих» кружков)
+      const meta = state.meta || { avatars: [], heroes: [] };
+      const hSz = Math.max(8, sc * 0.62);
       for (const h of (c.hunters || [])) {
-        ctx.fillStyle = h.alive ? '#fb923c' : '#6b7280';
-        ctx.beginPath(); ctx.arc(X(h.x), Y(h.y), Math.max(4, sc * 0.28), 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(X(h.x), Y(h.y)); ctx.lineTo(X(h.x) + Math.cos(h.yaw * Math.PI / 180) * sc * 0.6, Y(h.y) + Math.sin(h.yaw * Math.PI / 180) * sc * 0.6); ctx.stroke();
+        const hx = X(h.x), hy = Y(h.y);
+        const alive = h.alive && !h.inactive && h.online;
+        const hero = (meta.heroes || []).find(x => x.id === h.hero) || { color: '#fb923c' };
+        ctx.fillStyle = 'rgba(0,0,0,.4)'; ctx.beginPath(); ctx.ellipse(hx, hy + hSz * 0.52, hSz * 0.48, hSz * 0.16, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#1e293b'; ctx.fillRect(hx - hSz * 0.26, hy + hSz * 0.05, hSz * 0.2, hSz * 0.42); ctx.fillRect(hx + hSz * 0.06, hy + hSz * 0.05, hSz * 0.2, hSz * 0.42);
+        ctx.fillStyle = alive ? hero.color : '#64748b'; ctx.fillRect(hx - hSz * 0.34, hy - hSz * 0.4, hSz * 0.68, hSz * 0.56);
+        ctx.fillStyle = '#e2e8f0'; ctx.beginPath(); ctx.arc(hx, hy - hSz * 0.62, hSz * 0.24, 0, Math.PI * 2); ctx.fill();
+        const a = (h.yaw || 0) * Math.PI / 180;
+        ctx.strokeStyle = alive ? '#f8fafc' : '#94a3b8'; ctx.lineWidth = Math.max(1.5, hSz * 0.13); ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.moveTo(hx, hy - hSz * 0.1); ctx.lineTo(hx + Math.cos(a) * hSz * 1.05, hy + Math.sin(a) * hSz * 1.05); ctx.stroke();
       }
-      // босс
+      // босс (уменьшенный значок-мех)
+      const bossR = Math.max(8, sc * 0.62);
       ctx.fillStyle = m.moving ? '#38bdf8' : '#64748b';
-      ctx.beginPath(); ctx.arc(X(m.x), Y(m.y), Math.max(8, sc * 1.05), 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X(m.x), Y(m.y), Math.max(8, sc * 1.05), 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(X(m.x), Y(m.y), bossR, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#f8fafc'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(X(m.x), Y(m.y), bossR, 0, Math.PI * 2); ctx.stroke();
       // направление
       const ang = m.yaw * Math.PI / 180;
       ctx.strokeStyle = '#facc15'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(X(m.x), Y(m.y)); ctx.lineTo(X(m.x) + Math.cos(ang) * sc * 2.0, Y(m.y) + Math.sin(ang) * sc * 2.0); ctx.stroke();
       ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(X(m.x) + Math.cos(ang) * sc * 2.0, Y(m.y) + Math.sin(ang) * sc * 2.0, 4, 0, Math.PI * 2); ctx.fill();
-      // подписи и аватары участников (как на экране зала)
-      const sc2 = sc, meta = state.meta || { avatars: [], heroes: [] };
+      // подписи и аватары участников: аватар сидит прямо над головой/шлемом, имя — над аватаром
+      const sc2 = sc;
       for (const h of (c.hunters || [])) {
         if (!h.online) continue;
-        const r = Math.max(9, Math.min(16, sc2 * 0.42));
+        const hx = X(h.x), hy = Y(h.y);
+        const r = Math.max(8, Math.min(14, sc2 * 0.34));
+        const ay = hy - hSz * 0.86 - r - 1;
         ctx.save(); ctx.font = 'bold 10px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
         const lbl = `${h.name} #${h.num}`;
         const tw = ctx.measureText(lbl).width + 8;
-        const ay = Y(h.y) - sc2 * 1.15, nmY = ay + r + Math.max(11, sc2 * 0.36) + 1;
-        ctx.fillStyle = 'rgba(6,11,22,.78)'; ctx.fillRect(X(h.x) - tw / 2, nmY - Math.max(11, sc2 * 0.36), tw, Math.max(11, sc2 * 0.36));
-        B.drawAvatar(ctx, h, X(h.x), ay, r, 'hunters', meta);
-        ctx.fillStyle = h.alive && !h.inactive ? '#fff' : '#94a3b8'; ctx.fillText(lbl, X(h.x), nmY);
+        B.drawAvatar(ctx, h, hx, ay, r, 'hunters', meta);
+        ctx.fillStyle = 'rgba(6,11,22,.78)'; ctx.fillRect(hx - tw / 2, ay - r - 14, tw, 12);
+        ctx.fillStyle = h.alive && !h.inactive ? '#fff' : '#94a3b8'; ctx.fillText(lbl, hx, ay - r - 3);
         ctx.restore();
       }
       const crew = [];
       if (m.pilot) crew.push({ p: m.pilot, text: 'Пилот' });
       for (const t of (m.turrets || [])) if (t.active !== false && t.profile) crew.push({ p: t.profile, text: 'Турель ' + (t.seat + 1) });
-      const cr = Math.max(9, Math.min(16, sc2 * 0.42));
+      const cr = Math.max(8, Math.min(13, sc2 * 0.3));
+      const rowY = Math.max(cr + 26, Y(m.y) - bossR - cr - 4);
       crew.forEach((it, i) => {
-        const a2 = -Math.PI / 2 + (i - (crew.length - 1) / 2) * 0.62;
-        const rr = Math.max(8, sc2 * 1.05) + cr * 1.8;
-        const lx = X(m.x) + Math.cos(a2) * rr, ly = Y(m.y) + Math.sin(a2) * rr;
-        B.drawAvatar(ctx, it.p, lx, ly, cr, 'crew', meta);
-        ctx.save(); ctx.font = 'bold 10px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+        const lx = X(m.x) + (i - (crew.length - 1) / 2) * (cr * 2 + 24);
+        ctx.strokeStyle = 'rgba(125,211,252,.45)'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.moveTo(X(m.x), Y(m.y)); ctx.lineTo(lx, rowY + cr * 0.6); ctx.stroke();
+        B.drawAvatar(ctx, it.p, lx, rowY, cr, 'crew', meta);
+        ctx.save(); ctx.font = 'bold 10px system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
         const tw = ctx.measureText(it.text).width + 8;
-        ctx.fillStyle = 'rgba(6,11,22,.78)'; ctx.fillRect(lx - tw / 2, ly + cr + 1, tw, 12);
-        ctx.fillStyle = '#7dd3fc'; ctx.fillText(it.text, lx, ly + cr + 2);
+        ctx.fillStyle = 'rgba(6,11,22,.78)'; ctx.fillRect(lx - tw / 2, rowY - cr - 14, tw, 12);
+        ctx.fillStyle = '#7dd3fc'; ctx.fillText(it.text, lx, rowY - cr - 3);
         ctx.restore();
       });
     }

@@ -6,6 +6,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/Texture2D.h"
 #include "Animation/SkeletalMeshActor.h"
 #include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
@@ -13,6 +14,7 @@
 #include "EllicArenaPlayerController.h"
 #include "EllicArenaStyle.h"
 #include "EllicArenaTypes.h"
+#include "Materials/MaterialInterface.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
@@ -25,10 +27,6 @@
 
 namespace
 {
-	const TCHAR* BossHallUrl = TEXT("http://127.0.0.1:8080/hall");
-	const TCHAR* BossPoseUrl = TEXT("http://127.0.0.1:8080/api/pilot/pose");
-	const TCHAR* BossStateUrl = TEXT("http://127.0.0.1:8080/api/sim_state");
-
 	constexpr float ArenaRadiusForPilot = 900.0f; // старая круглая арена: радиус 1000 см, игрока держим внутри 900
 	constexpr float PilotSpeed = 320.0f;          // см/с = 3.2 м/с, как у ELLIC в HTML-режиме
 	constexpr float PilotTurnSpeed = 95.0f;       // град/с при A/D
@@ -140,8 +138,23 @@ void AEllicBossGameMode::BeginPlay()
 	// В Boss-режиме старый робот-аватар ELLIC меньше: 1.4 м * 0.72 ≈ 1.0 м.
 	AEllicArenaPlayerController::SetBossRobotScale(0.72f);
 	bNoBrowser = FParse::Param(FCommandLine::Get(), TEXT("BossNoBrowser"));
+	// Сервер BossMode и Unreal-хост — на ПК. Для сетевого клиента/шлема можно указать -BossServer=IP:порт.
+	FString ServerArg;
+	if (FParse::Value(FCommandLine::Get(), TEXT("BossServer="), ServerArg) && !ServerArg.IsEmpty())
+	{
+		ServerArg.TrimStartAndEndInline();
+		if (!ServerArg.Contains(TEXT("://")))
+		{
+			ServerArg = TEXT("http://") + ServerArg;
+		}
+		while (ServerArg.EndsWith(TEXT("/")))
+		{
+			ServerArg.LeftChopInline(1);
+		}
+		BossServerBase = ServerArg;
+	}
 	StartBossWebServer();
-	UE_LOG(LogTemp, Display, TEXT("EllicBoss: Unreal Boss bridge started on copy of old round VR map; hall=%s, noBrowser=%d"), BossHallUrl, bNoBrowser ? 1 : 0);
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: Unreal Boss bridge started on copy of old round VR map; server=%s (PC+Unreal host, headset/phones are clients), hall=%s, noBrowser=%d"), *BossServerBase, *HallUrl(), bNoBrowser ? 1 : 0);
 }
 
 void AEllicBossGameMode::StartBossWebServer()
@@ -151,15 +164,22 @@ void AEllicBossGameMode::StartBossWebServer()
 		return;
 	}
 
+	const bool bLocalServer = BossServerBase.Contains(TEXT("127.0.0.1")) || BossServerBase.Contains(TEXT("localhost"));
+#if PLATFORM_WINDOWS
+	if (!bLocalServer)
+	{
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: using BossMode web server on PC/Unreal host %s (this process is a client, server.py is not started locally)"), *BossServerBase);
+		return;
+	}
 	// Если локальный HTML-сервер уже запущен (например, вручную), второй процесс не нужен.
 	{
 		TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Check = FHttpModule::Get().CreateRequest();
-		Check->SetURL(TEXT("http://127.0.0.1:8080/api/hall"));
+		Check->SetURL(HallCheckUrl());
 		Check->SetVerb(TEXT("GET"));
 		Check->SetTimeout(0.7f);
 		if (Check->ProcessRequest() && Check->GetResponse().IsValid() && Check->GetResponse()->GetResponseCode() == 200)
 		{
-			UE_LOG(LogTemp, Display, TEXT("EllicBoss: BossMode web server already running on port 8080"));
+			UE_LOG(LogTemp, Display, TEXT("EllicBoss: BossMode web server already running on PC at %s"), *BossServerBase);
 			return;
 		}
 	}
@@ -184,7 +204,7 @@ void AEllicBossGameMode::StartBossWebServer()
 	}
 	if (ScriptPath.IsEmpty())
 	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: BossMode/server.py not found near project/exe; HTML part not started. Start it manually: python BossMode/server.py --port 8080"));
+		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: BossMode/server.py not found near project/exe on PC; HTML part not started. Start it manually on the PC: python BossMode/server.py --port 8080"));
 		return;
 	}
 
@@ -194,19 +214,24 @@ void AEllicBossGameMode::StartBossWebServer()
 	{
 		CmdExe = TEXT("C:\\Windows\\System32\\cmd.exe");
 	}
-	// pythonw без консольного окна (не мешает окну пилота и не создаёт лишний терминал)
+	// pythonw без консольного окна (не мешает окну пилота и не создаёт лишний терминал).
+	// Это делает только ПК-хост (Windows + Unreal); шлем/телефон сервер не запускают.
 	const FString Args = FString::Printf(TEXT("/c pythonw \"%s\" --port 8080"), *ScriptPath);
 	uint32 ProcessId = 0;
 	FProcHandle Proc = FPlatformProcess::CreateProc(*CmdExe, *Args, true, true, true, &ProcessId, 0, *ScriptDir, nullptr, nullptr);
 	if (Proc.IsValid())
 	{
 		FPlatformProcess::CloseProc(Proc);
-		UE_LOG(LogTemp, Display, TEXT("EllicBoss: spawned BossMode web server (pid=%u, script=%s)"), ProcessId, *ScriptPath);
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: spawned BossMode web server on PC (pid=%u, script=%s)"), ProcessId, *ScriptPath);
 	}
 	else
 	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: failed to spawn BossMode server. Start manually: python \"%s\" --port 8080"), *ScriptPath);
+		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: failed to spawn BossMode server on PC. Start manually: python \"%s\" --port 8080"), *ScriptPath);
 	}
+#else
+	// Android/Pico и прочие клиенты не поднимают сервер: сервер и Unreal-хост — на ПК.
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: this device is a client only; BossMode server and Unreal host run on PC (%s). Headset never hosts the server."), *BossServerBase);
+#endif
 }
 
 void AEllicBossGameMode::ApplySupplyVisuals()
@@ -286,11 +311,20 @@ void AEllicBossGameMode::SyncHunterVisuals()
 	}
 	if (!HunterMesh)
 	{
-		// Нормальная модель стрелка (человеческий персонаж), а не куб: скелетный меш Player.
-		HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player.Player")));
+		// Нормальная 3D-модель врага (не куб и не блочный персонаж): скелетный меш мех-стрелка SK_ISO_Mech.
+		// Запасной вариант — скелетный меш Player, если модельный ассет почему-то недоступен.
+		HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/models/SK_ISO_Mech.SK_ISO_Mech")));
 		if (!HunterMesh)
 		{
-			HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player")));
+			HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player.Player")));
+		}
+		if (!HunterAlbedo)
+		{
+			HunterAlbedo = Cast<UTexture2D>(StaticLoadObject(UTexture2D::StaticClass(), nullptr, TEXT("/Game/models/Bake_Mech_LOD2_albedo.Bake_Mech_LOD2_albedo")));
+		}
+		if (!HunterAlbedoNcl)
+		{
+			HunterAlbedoNcl = Cast<UTexture2D>(StaticLoadObject(UTexture2D::StaticClass(), nullptr, TEXT("/Game/models/Bake_Mech_LOD2_albedo_ncl1_1.Bake_Mech_LOD2_albedo_ncl1_1")));
 		}
 		if (HunterMesh)
 		{
@@ -298,8 +332,9 @@ void AEllicBossGameMode::SyncHunterVisuals()
 			const float NativeHeight = FMath::Max(B.BoxExtent.Z * 2.0f, 1.0f);
 			HunterModelScale = 175.0f / NativeHeight; // рост стрелка ~1.75 м
 			HunterFloorZ = -(B.Origin.Z - B.BoxExtent.Z) * HunterModelScale; // ступни на полу арены
-			UE_LOG(LogTemp, Display, TEXT("EllicBoss: hunter character model loaded (%s), height=%.0f cm, scale=%.3f"),
-				*HunterMesh->GetName(), NativeHeight * HunterModelScale, HunterModelScale);
+			UE_LOG(LogTemp, Display, TEXT("EllicBoss: enemy shooter model loaded (%s), height=%.0f cm, scale=%.3f, albedo=%s"),
+				*HunterMesh->GetName(), NativeHeight * HunterModelScale, HunterModelScale,
+				(HunterAlbedo || HunterAlbedoNcl) ? TEXT("yes") : TEXT("no"));
 		}
 	}
 	const int32 Want = PendingHunters.Num();
@@ -316,9 +351,26 @@ void AEllicBossGameMode::SyncHunterVisuals()
 		if (Comp)
 		{
 			Comp->SetMobility(EComponentMobility::Movable);
+			// SK_ISO_Mech нативно смотрит в +Y: -90° по yaw направляет модель вперёд по +X (как у старых роботов арены).
+			Comp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
 			if (HunterMesh)
 			{
 				Comp->SetSkeletalMesh(HunterMesh);
+				// Арена без света (passthrough) — обычные материалы выглядели бы чёрными.
+				// Ставим тот же самосветящийся текстурный материал, что у старого робота-аватара ELLIC.
+				const int32 NumMats = Comp->GetNumMaterials();
+				for (int32 MatIdx = 0; MatIdx < NumMats; ++MatIdx)
+				{
+					const UMaterialInterface* CurMat = Comp->GetMaterial(MatIdx);
+					UTexture2D* Tex = (CurMat && CurMat->GetName().Contains(TEXT("LOD3")) && HunterAlbedoNcl) ? HunterAlbedoNcl : HunterAlbedo;
+					UMaterialInstanceDynamic* MID = Tex
+						? EllicArenaStyle::MakeTextureMID(this, Tex)
+						: EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
+					if (MID)
+					{
+						Comp->SetMaterial(MatIdx, MID);
+					}
+				}
 			}
 			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Comp->SetGenerateOverlapEvents(false);
@@ -370,7 +422,7 @@ void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool
 	}
 
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
-	Req->SetURL(BossPoseUrl);
+	Req->SetURL(PoseUrl());
 	Req->SetVerb(TEXT("POST"));
 	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
 	Req->SetContentAsString(Payload);
@@ -383,8 +435,8 @@ void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool
 		if (!bGood && !bLoggedBridgeFailure)
 		{
 			bLoggedBridgeFailure = true;
-			UE_LOG(LogTemp, Warning, TEXT("EllicBoss: POST /api/pilot/pose failed (code=%d). HTML-сервер на 8080 ещё не готов или недоступен."),
-				Response.IsValid() ? Response->GetResponseCode() : 0);
+			UE_LOG(LogTemp, Warning, TEXT("EllicBoss: POST /api/pilot/pose failed (code=%d). HTML-сервер BossMode на ПК (%s) ещё не готов или недоступен."),
+				Response.IsValid() ? Response->GetResponseCode() : 0, *BossServerBase);
 		}
 		else if (bGood && bLoggedBridgeFailure)
 		{
@@ -403,7 +455,7 @@ void AEllicBossGameMode::RequestBossState()
 	}
 	const int32 Seq = ++StateReqSeq;
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
-	Req->SetURL(BossStateUrl);
+	Req->SetURL(StateUrl());
 	Req->SetVerb(TEXT("GET"));
 	Req->SetTimeout(1.5f);
 	++StateInFlight;
@@ -418,7 +470,7 @@ void AEllicBossGameMode::RequestBossState()
 		}
 		if (!bOk || !Response.IsValid() || Response->GetResponseCode() != 200)
 		{
-			HudLine1 = TEXT("Нет связи с HTML-сервером 127.0.0.1:8080 — проверьте, что запущен BossMode/server.py");
+			HudLine1 = FString::Printf(TEXT("Нет связи с HTML-сервером на ПК %s — проверьте, что на ПК запущены Unreal и BossMode/server.py"), *BossServerBase);
 			return;
 		}
 		TSharedPtr<FJsonObject> Root;
@@ -607,7 +659,12 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 	if (!bHallOpened && !bNoBrowser && Elapsed >= 2.0f)
 	{
 		bHallOpened = true;
-		FPlatformProcess::LaunchURL(BossHallUrl, nullptr, nullptr);
+#if PLATFORM_WINDOWS
+		// Экран зала открывается на ПК вместе с Unreal; сервер и зал — на ПК, не на шлеме.
+		FPlatformProcess::LaunchURL(*HallUrl(), nullptr, nullptr);
+#else
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: hall is served by the PC host at %s; browser is not opened on this client device"), *HallUrl());
+#endif
 	}
 
 	APlayerController* PC = Slot0PC.Get();
@@ -720,6 +777,6 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		GEngine->AddOnScreenDebugMessage(0xB0552, 0.3f, FColor::Cyan, HudLine1);
 		GEngine->AddOnScreenDebugMessage(0xB0553, 0.3f, FColor::White, HudLine2);
 		GEngine->AddOnScreenDebugMessage(0xB0554, 0.3f, FColor::Silver,
-			TEXT("W/S — вперёд/назад · A/D — поворот · ЛКМ/Пробел — огонь · экран зала: http://127.0.0.1:8080/hall"));
+			FString::Printf(TEXT("W/S — ход · A/D — поворот · ЛКМ/Пробел — огонь · зал: %s · F7 — старая арена / F8 — Босс"), *HallUrl()));
 	}
 }

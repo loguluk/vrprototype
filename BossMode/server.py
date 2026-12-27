@@ -653,7 +653,7 @@ def build_round_start(machine):
             'alive': True, 'respawn_at': 0.0, 'protect_until': 0.0, 'last_shot': -99.0,
             'inactive': False, 'in_zone': [], 'input': {'fwd': 0.0, 'turn': 0.0, 'fire': False},
             'input_ts': 0.0, 'pickup_ready': [0.0] * len(PICKUPS), 'respawn_spawn': None,
-            'need_release': False,
+            'need_release': False, 'moving': False,
         })
     machine_entry = {
         'mid': machine['id'], 'name': machine['name'], 'x': machine['x'], 'y': machine['y'], 'yaw': machine['yaw'],
@@ -1342,9 +1342,11 @@ def tick(dt):
         prof = STATE['profiles'].get(h['pid'])
         if h['inactive'] or not (prof and prof.get('online')):
             h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
+            h['moving'] = False
             continue
         if not h['alive']:
             h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
+            h['moving'] = False
             if now >= h['respawn_at']:
                 # выбираем свободную точку возрождения рядом с маршрутом к патронам
                 spawn = None
@@ -1375,6 +1377,7 @@ def tick(dt):
             h['need_release'] = False
         h['yaw'] = normalize_deg(h['yaw'] + clamp(inp.get('turn', 0.0), -1.0, 1.0) * cfg['hunter_turn_speed'] * dt)
         f = clamp(inp.get('fwd', 0.0), -1.0, 1.0)
+        h['moving'] = abs(f) > 0.05  # для анимации шага/снега в HTML (игрок не «летает», а идёт)
         if abs(f) > 0.05:
             ang = math.radians(h['yaw'])
             step = f * cfg['hunter_speed'] * dt
@@ -1529,7 +1532,7 @@ def building_state(viewer_pid=None, op=False):
                 'alive': bool(h['alive']), 'respawn_in': max(0.0, round(h['respawn_at'] - now, 1)) if not h['alive'] else 0.0,
                 'protect_in': max(0.0, round(h['protect_until'] - now, 1)) if h['protect_until'] > now else 0.0,
                 'inactive': bool(h['inactive']) or not online,
-                'online': online,
+                'online': online, 'moving': bool(h.get('moving', False)) and bool(h['alive']) and not h['inactive'] and online,
             })
         combat_out = {
             'round': c.get('round', STATE['round']), 'mode': c['mode'], 'time_left': round(c['time_left'], 1),
