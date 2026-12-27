@@ -764,6 +764,9 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		return;
 	}
 
+	// В Boss-режиме старый робот-аватар меньше (0.72 от 1.4 м); в старой арене — обычный масштаб.
+	SetBossRobotScale(GS->bBossMode ? 0.72f : 1.0f);
+
 	// The legacy VRPawn widget is hidden and replaced by the arena UI. Keep its collision off:
 	// it sits just in front of the camera and can otherwise steal the left-hand interaction ray.
 	if (OldVrWidgetComp)
@@ -984,6 +987,14 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 
 	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
 	const bool bLeftDown = IsLeftTriggerDown();
+	// Режим «Босс»: непрерывный огонь пилота (курок зажат) уходит на сервер для HTML-босса.
+	BossFireSyncTimer += DeltaSeconds;
+	if (bLeftDown != bLastBossFireSent || BossFireSyncTimer >= 0.25f)
+	{
+		BossFireSyncTimer = 0.0f;
+		bLastBossFireSent = bLeftDown;
+		ServerSetBossFireHeld(bLeftDown);
+	}
 	if (!bLoggedLeftTriggerState || bLeftDown != bPrevLeftTrigger)
 	{
 		bLoggedLeftTriggerState = true;
@@ -1279,6 +1290,27 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 
 void AEllicArenaPlayerController::UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds)
 {
+	if (GS && GS->bBossMode)
+	{
+		// В Boss-режиме ПК-хост — чистый сервер-наблюдатель: старое меню старта/стопа арены не показываем,
+		// на экране остаются камера арены и строки состояния из AEllicBossGameMode.
+		if (ServerStatusWidget)
+		{
+			ServerStatusWidget->RemoveFromParent();
+			ServerStatusWidget = nullptr;
+		}
+		if (bShowMouseCursor)
+		{
+			bShowMouseCursor = false;
+			SetInputMode(FInputModeGameOnly());
+		}
+		if (!bLoggedHostStatus)
+		{
+			bLoggedHostStatus = true;
+			UE_LOG(LogTemp, Log, TEXT("EllicArena: Boss PC server host view active (non-playing server, waiting for headset client)"));
+		}
+		return;
+	}
 	if (!ServerStatusWidget)
 	{
 		ServerStatusWidget = CreateWidget<UEllicServerStatusWidget>(this, UEllicServerStatusWidget::StaticClass());
@@ -1468,6 +1500,11 @@ void AEllicArenaPlayerController::ServerSetArenaCenterFromHand_Implementation(FV
 	{
 		GM->HandleSetArenaCenterFromHand(this, FallbackCenter, bFallbackValid, AimDirection);
 	}
+}
+
+void AEllicArenaPlayerController::ServerSetBossFireHeld_Implementation(bool bHeld)
+{
+	bServerBossFireHeld = bHeld;
 }
 
 void AEllicArenaPlayerController::ServerUpdateLeftPose_Implementation(FVector HandLocation, FRotator HandRotation, FVector AimLocation, FVector AimDirection, FVector HeadLocation, FRotator HeadRotation)

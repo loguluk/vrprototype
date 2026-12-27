@@ -178,8 +178,11 @@ void AEllicArenaGameMode::BeginPlay()
 	}
 	EnsureLanSession();
 
+	// Старая арена всегда использует обычный масштаб робота (после переключения из Boss-режима).
+	AEllicArenaPlayerController::SetBossRobotScale(1.0f);
 	if (AEllicArenaGameState* GS = GetArenaGS())
 	{
+		GS->bBossMode = false;
 		GS->Phase = EEllicArenaPhase::WaitingForPlayers;
 		GS->RemainingTime = TestMatchDuration > 0.0f ? TestMatchDuration : EllicArenaConst::MatchDuration;
 		GS->Score0 = GS->Score1 = 0;

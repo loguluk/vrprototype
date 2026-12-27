@@ -57,6 +57,11 @@ public:
 	UFUNCTION(Server, Unreliable)
 	void ServerUpdateLeftPose(FVector HandLocation, FRotator HandRotation, FVector AimLocation, FVector AimDirection, FVector HeadLocation, FRotator HeadRotation);
 
+	/** Режим «Босс»: клиент сообщает серверу, зажат ли курок (для непрерывного огня босса в HTML). */
+	UFUNCTION(Server, Unreliable)
+	void ServerSetBossFireHeld(bool bHeld);
+	bool IsBossFireHeld() const { return bServerBossFireHeld; }
+
 	UFUNCTION(Server, Reliable, WithValidation)
 	void ServerEllicFire(FVector Origin, FVector Direction);
 
@@ -185,7 +190,10 @@ private:
 	FRotator ServerHeadRotation = FRotator::ZeroRotator;
 	bool bHasServerLeftPose = false;
 	bool bHasServerHeadPose = false;
+	bool bServerBossFireHeld = false;
 	float PoseSyncTimer = 0.0f;
+	float BossFireSyncTimer = 0.0f;
+	bool bLastBossFireSent = false;
 	float AvatarConfigTimer = 0.0f;
 
 	UPROPERTY()

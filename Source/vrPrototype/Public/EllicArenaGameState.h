@@ -42,6 +42,10 @@ public:
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
 	bool bSlot1Connected = false;
 
+	/** true в режиме «Босс против зала» (копия BossArena); на клиенте по нему включается масштаб робота 0.72 и босс-логика. */
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
+	bool bBossMode = false;
+
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
 	FVector ArenaCenter = EllicArenaConst::DefaultCenter();
 

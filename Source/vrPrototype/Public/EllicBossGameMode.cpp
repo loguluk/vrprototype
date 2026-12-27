@@ -1,21 +1,12 @@
 #include "EllicBossGameMode.h"
 
-#include "Components/SceneComponent.h"
-#include "Components/StaticMeshComponent.h"
 #include "Dom/JsonObject.h"
-#include "Components/SkeletalMeshComponent.h"
 #include "Engine/Engine.h"
-#include "Engine/SkeletalMesh.h"
-#include "Engine/Texture2D.h"
-#include "Animation/SkeletalMeshActor.h"
-#include "Engine/StaticMeshActor.h"
 #include "Engine/World.h"
 #include "EllicArenaGameState.h"
 #include "EllicArenaPlayerController.h"
-#include "EllicArenaStyle.h"
 #include "EllicArenaTypes.h"
-#include "Materials/MaterialInterface.h"
-#include "Materials/MaterialInstanceDynamic.h"
+#include "GameFramework/GameSession.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
@@ -27,9 +18,6 @@
 
 namespace
 {
-	constexpr float ArenaRadiusForPilot = 900.0f; // старая круглая арена: радиус 1000 см, игрока держим внутри 900
-	constexpr float PilotSpeed = 320.0f;          // см/с = 3.2 м/с, как у ELLIC в HTML-режиме
-	constexpr float PilotTurnSpeed = 95.0f;       // град/с при A/D
 	constexpr float PoseSendInterval = 0.05f;     // 20 Гц
 	constexpr float StatePollInterval = 0.5f;
 }
@@ -43,34 +31,26 @@ AEllicBossGameMode::AEllicBossGameMode()
 	PrimaryActorTick.bStartWithTickEnabled = true;
 }
 
-UClass* AEllicBossGameMode::GetDefaultPawnClassForController_Implementation(AController* InController)
-{
-	// В Boss-режиме локальный игрок на ПК — это старый VR-игрок (VRPawn), он же босс ELLIC.
-	return VRPawnClass ? VRPawnClass.Get() : Super::GetDefaultPawnClassForController_Implementation(InController);
-}
-
-void AEllicBossGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
-{
-	if (!NewPlayer)
-	{
-		return;
-	}
-	// В отличие от старой арены, где PC-хост был только наблюдателем, здесь хост получает старого VR-игрока.
-	AGameModeBase::HandleStartingNewPlayer_Implementation(NewPlayer);
-}
-
 void AEllicBossGameMode::TeleportPilotToCenter()
 {
-	APawn* Pawn = (Slot0PC ? Slot0PC->GetPawn() : nullptr);
 	AEllicArenaGameState* GS = GetArenaGS();
-	if (!Pawn)
-	{
-		return;
-	}
 	const FVector Center = GS ? GS->ArenaCenter : EllicArenaConst::DefaultCenter();
-	PilotYaw = 0.0f;
-	Pawn->SetActorLocationAndRotation(FVector(Center.X, Center.Y, Pawn->GetActorLocation().Z), FRotator(0.0f, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
-	bPilotInitialized = true;
+	const FVector CenterLoc(Center.X, Center.Y, GS ? GS->GetSpawnLocation(0).Z : 0.0f);
+	if (Slot0PC)
+	{
+		if (Slot0PC->GetNetConnection() != nullptr)
+		{
+			// Шлем-клиент: переводим его старый VRPawn в центр арены (серверный RPC).
+			if (AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(Slot0PC))
+			{
+				APC->ClientTeleportPawn(FVector(Center.X, Center.Y, 0.0f), FRotator::ZeroRotator);
+			}
+		}
+		else if (APawn* Pawn = Slot0PC->GetPawn())
+		{
+			Pawn->SetActorLocationAndRotation(FVector(Center.X, Center.Y, Pawn->GetActorLocation().Z), FRotator(0.0f, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
 }
 
 void AEllicBossGameMode::PostLogin(APlayerController* NewPlayer)
@@ -79,41 +59,57 @@ void AEllicBossGameMode::PostLogin(APlayerController* NewPlayer)
 	{
 		return;
 	}
-	if (NewPlayer->GetNetConnection() != nullptr)
+	if (NewPlayer->GetNetConnection() == nullptr)
 	{
-		// Сетевой шлем (если подключён) обрабатывается старым кодом арены как обычно.
+		// ПК-хост — неподвижный сервер-наблюдатель, как в старой арене. Он не играет и не получает VR-игрока.
 		AEllicArenaGameMode::PostLogin(NewPlayer);
+		if (AEllicArenaGameState* GS = GetArenaGS())
+		{
+			GS->bBossMode = true;
+			GS->ArenaCenter = EllicArenaConst::DefaultCenter();
+			GS->Phase = EEllicArenaPhase::Playing;
+			GS->RemainingTime = 99999.0f;
+			GS->bSlot0Connected = (Slot0PC != nullptr);
+			GS->bSlot1Connected = false;
+			GS->ForceNetUpdate();
+		}
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: PC host is non-playing server (old flow, spectator), waiting for headset client to join as boss ELLIC"));
 		return;
 	}
 
-	// Локальный игрок на копии карты: старый VR-игрок = босс ELLIC.
-	AGameModeBase::PostLogin(NewPlayer);
-	Slot0PC = NewPlayer;
-	HostPC = nullptr;
-	if (AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(NewPlayer))
+	// В режиме «Босс против зала» один пилот в шлеме — слот 0. Второй шлем не нужен.
+	if (Slot0PC != nullptr && Slot0PC != NewPlayer)
 	{
-		APC->SetArenaSlot(0);
-		APC->SetBossPilotLocal(true);
+		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: rejecting extra remote client - boss pilot (slot 0) is already occupied"));
+		if (GameSession)
+		{
+			GameSession->KickPlayer(NewPlayer, FText::FromString(TEXT("В режиме «Босс против зала» уже подключён пилот.")));
+		}
+		return;
 	}
+
+	// Старый код арены: выдаёт VRPawn (PawnClass), назначает слот 0, сажает в центр арены и шлёт ClientTeleportPawn.
+	AEllicArenaGameMode::PostLogin(NewPlayer);
 	if (AEllicArenaGameState* GS = GetArenaGS())
 	{
+		GS->bBossMode = true;
 		GS->ArenaCenter = EllicArenaConst::DefaultCenter();
 		GS->Phase = EEllicArenaPhase::Playing;
 		GS->RemainingTime = 99999.0f;
-		GS->bSlot0Connected = true;
+		GS->bSlot0Connected = (Slot0PC != nullptr);
 		GS->bSlot1Connected = false;
-		GS->Side0 = EEllicSide::Sharks;
-		GS->Side1 = EEllicSide::Robots;
 		GS->ForceNetUpdate();
 	}
+	bNeedPilotReset = true;
 	TeleportPilotToCenter();
-	if (APawn* P = NewPlayer->GetPawn())
-	{
-		NewPlayer->SetViewTargetWithBlend(P, 0.0f);
-		NewPlayer->SetControlRotation(FRotator::ZeroRotator);
-	}
-	UE_LOG(LogTemp, Display, TEXT("EllicBoss: local host is the old VR player (boss ELLIC), pawn=%s"),
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: remote headset pilot joined slot 0 (boss ELLIC), pawn=%s"),
 		NewPlayer->GetPawn() ? *NewPlayer->GetPawn()->GetClass()->GetName() : TEXT("null"));
+}
+
+void AEllicBossGameMode::Logout(AController* Exiting)
+{
+	AEllicArenaGameMode::Logout(Exiting);
+	bNeedPilotReset = true;
 }
 
 void AEllicBossGameMode::BeginPlay()
@@ -128,15 +124,30 @@ void AEllicBossGameMode::BeginPlay()
 	// Старый GameMode в BeginPlay ставит WaitingForPlayers; для Boss-режима сразу играем.
 	if (AEllicArenaGameState* GS = GetArenaGS())
 	{
+		GS->bBossMode = true;
 		GS->ArenaCenter = EllicArenaConst::DefaultCenter();
 		GS->Phase = EEllicArenaPhase::Playing;
 		GS->RemainingTime = 99999.0f;
 		GS->bSlot0Connected = (Slot0PC != nullptr);
+		GS->bSlot1Connected = false;
 		GS->ForceNetUpdate();
 	}
 
 	// В Boss-режиме старый робот-аватар ELLIC меньше: 1.4 м * 0.72 ≈ 1.0 м.
 	AEllicArenaPlayerController::SetBossRobotScale(0.72f);
+
+	// Реплицируемые припасы и модели охотников: строятся на ПК-сервере и приходят в шлем-клиент.
+	if (GetWorld() && !BossVisuals)
+	{
+		FActorSpawnParameters Params;
+		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		BossVisuals = GetWorld()->SpawnActor<AEllicBossVisuals>(AEllicBossVisuals::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
+		if (BossVisuals)
+		{
+			BossVisuals->SetReplicates(true);
+		}
+	}
+
 	bNoBrowser = FParse::Param(FCommandLine::Get(), TEXT("BossNoBrowser"));
 	// Сервер BossMode и Unreal-хост — на ПК. Для сетевого клиента/шлема можно указать -BossServer=IP:порт.
 	FString ServerArg;
@@ -154,7 +165,7 @@ void AEllicBossGameMode::BeginPlay()
 		BossServerBase = ServerArg;
 	}
 	StartBossWebServer();
-	UE_LOG(LogTemp, Display, TEXT("EllicBoss: Unreal Boss bridge started on copy of old round VR map; server=%s (PC+Unreal host, headset/phones are clients), hall=%s, noBrowser=%d"), *BossServerBase, *HallUrl(), bNoBrowser ? 1 : 0);
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: Unreal Boss server started on copy of old round VR map; server=%s (PC+Unreal host, headset/phones are clients), hall=%s, noBrowser=%d"), *BossServerBase, *HallUrl(), bNoBrowser ? 1 : 0);
 }
 
 void AEllicBossGameMode::StartBossWebServer()
@@ -234,178 +245,6 @@ void AEllicBossGameMode::StartBossWebServer()
 #endif
 }
 
-void AEllicBossGameMode::ApplySupplyVisuals()
-{
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
-	for (AActor* A : SupplyActors)
-	{
-		if (IsValid(A))
-		{
-			A->Destroy();
-		}
-	}
-	SupplyActors.Reset();
-	if (!SupplyMatBox) { SupplyMatBox = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.80f, 0.08f, 1.0f)); }
-	if (!SupplyMatSafe) { SupplyMatSafe = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.13f, 0.80f, 0.38f, 1.0f)); }
-	if (!SupplyMatOpen) { SupplyMatOpen = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.13f, 0.83f, 0.93f, 1.0f)); }
-	const FVector Center = (GetArenaGS() ? GetArenaGS()->ArenaCenter : EllicArenaConst::DefaultCenter());
-
-	auto SpawnMarker = [this, World, &Center](UStaticMesh* Mesh, const FVector& Rel, float Z, const FVector& Scale, UMaterialInstanceDynamic* Mat)
-	{
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		const FVector Loc(Center.X + Rel.X, Center.Y + Rel.Y, Z);
-		AStaticMeshActor* A = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Loc, FRotator::ZeroRotator, Params);
-		if (!A)
-		{
-			return;
-		}
-		UStaticMeshComponent* Comp = A->GetStaticMeshComponent();
-		if (Comp)
-		{
-			Comp->SetMobility(EComponentMobility::Movable);
-			Comp->SetStaticMesh(Mesh);
-			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Comp->SetGenerateOverlapEvents(false);
-			Comp->SetCastShadow(false);
-			if (Mat) { Comp->SetMaterial(0, Mat); }
-		}
-		A->SetActorScale3D(Scale);
-		SupplyActors.Add(A);
-	};
-
-	UStaticMesh* Cube = EllicArenaStyle::CubeMesh();
-	UStaticMesh* Cylinder = EllicArenaStyle::CylinderMesh();
-	UStaticMesh* Sphere = EllicArenaStyle::SphereMesh();
-	for (int32 i = 0; i < PendingSupplyBoxes.Num(); ++i)
-	{
-		// Жёлтая коробка экипажа: куб 45 см на полу.
-		SpawnMarker(Cube, PendingSupplyBoxes[i], 22.5f, FVector(0.45f, 0.45f, 0.45f), SupplyMatBox);
-	}
-	for (int32 i = 0; i < PendingSupplySafe.Num(); ++i)
-	{
-		// Зелёная точка +1: плоский цилиндр + светящаяся сфера.
-		SpawnMarker(Cylinder, PendingSupplySafe[i], 3.0f, FVector(0.55f, 0.55f, 0.06f), SupplyMatSafe);
-		SpawnMarker(Sphere, PendingSupplySafe[i], 38.0f, FVector(0.16f), SupplyMatSafe);
-	}
-	for (int32 i = 0; i < PendingSupplyOpen.Num(); ++i)
-	{
-		// Голубая точка +3: плоский цилиндр + светящаяся сфера.
-		SpawnMarker(Cylinder, PendingSupplyOpen[i], 3.0f, FVector(0.55f, 0.55f, 0.06f), SupplyMatOpen);
-		SpawnMarker(Sphere, PendingSupplyOpen[i], 38.0f, FVector(0.16f), SupplyMatOpen);
-	}
-	UE_LOG(LogTemp, Display, TEXT("EllicBoss: auto supplies spawned in Unreal: boxes=%d safe=%d open=%d"),
-		PendingSupplyBoxes.Num(), PendingSupplySafe.Num(), PendingSupplyOpen.Num());
-}
-
-void AEllicBossGameMode::SyncHunterVisuals()
-{
-	UWorld* World = GetWorld();
-	if (!World)
-	{
-		return;
-	}
-	if (!HunterMesh)
-	{
-		// Нормальная 3D-модель врага (не куб и не блочный персонаж): скелетный меш мех-стрелка SK_ISO_Mech.
-		// Запасной вариант — скелетный меш Player, если модельный ассет почему-то недоступен.
-		HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/models/SK_ISO_Mech.SK_ISO_Mech")));
-		if (!HunterMesh)
-		{
-			HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player.Player")));
-		}
-		if (!HunterAlbedo)
-		{
-			HunterAlbedo = Cast<UTexture2D>(StaticLoadObject(UTexture2D::StaticClass(), nullptr, TEXT("/Game/models/Bake_Mech_LOD2_albedo.Bake_Mech_LOD2_albedo")));
-		}
-		if (!HunterAlbedoNcl)
-		{
-			HunterAlbedoNcl = Cast<UTexture2D>(StaticLoadObject(UTexture2D::StaticClass(), nullptr, TEXT("/Game/models/Bake_Mech_LOD2_albedo_ncl1_1.Bake_Mech_LOD2_albedo_ncl1_1")));
-		}
-		if (HunterMesh)
-		{
-			const FBoxSphereBounds B = HunterMesh->GetBounds();
-			const float NativeHeight = FMath::Max(B.BoxExtent.Z * 2.0f, 1.0f);
-			HunterModelScale = 175.0f / NativeHeight; // рост стрелка ~1.75 м
-			HunterFloorZ = -(B.Origin.Z - B.BoxExtent.Z) * HunterModelScale; // ступни на полу арены
-			UE_LOG(LogTemp, Display, TEXT("EllicBoss: enemy shooter model loaded (%s), height=%.0f cm, scale=%.3f, albedo=%s"),
-				*HunterMesh->GetName(), NativeHeight * HunterModelScale, HunterModelScale,
-				(HunterAlbedo || HunterAlbedoNcl) ? TEXT("yes") : TEXT("no"));
-		}
-	}
-	const int32 Want = PendingHunters.Num();
-	while (HunterActors.Num() < Want)
-	{
-		FActorSpawnParameters Params;
-		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-		ASkeletalMeshActor* A = World->SpawnActor<ASkeletalMeshActor>(ASkeletalMeshActor::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
-		if (!A)
-		{
-			break;
-		}
-		USkeletalMeshComponent* Comp = A->GetSkeletalMeshComponent();
-		if (Comp)
-		{
-			Comp->SetMobility(EComponentMobility::Movable);
-			// SK_ISO_Mech нативно смотрит в +Y: -90° по yaw направляет модель вперёд по +X (как у старых роботов арены).
-			Comp->SetRelativeRotation(FRotator(0.0f, -90.0f, 0.0f));
-			if (HunterMesh)
-			{
-				Comp->SetSkeletalMesh(HunterMesh);
-				// Арена без света (passthrough) — обычные материалы выглядели бы чёрными.
-				// Ставим тот же самосветящийся текстурный материал, что у старого робота-аватара ELLIC.
-				const int32 NumMats = Comp->GetNumMaterials();
-				for (int32 MatIdx = 0; MatIdx < NumMats; ++MatIdx)
-				{
-					const UMaterialInterface* CurMat = Comp->GetMaterial(MatIdx);
-					UTexture2D* Tex = (CurMat && CurMat->GetName().Contains(TEXT("LOD3")) && HunterAlbedoNcl) ? HunterAlbedoNcl : HunterAlbedo;
-					UMaterialInstanceDynamic* MID = Tex
-						? EllicArenaStyle::MakeTextureMID(this, Tex)
-						: EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.55f, 0.15f, 1.0f));
-					if (MID)
-					{
-						Comp->SetMaterial(MatIdx, MID);
-					}
-				}
-			}
-			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-			Comp->SetGenerateOverlapEvents(false);
-			Comp->SetCastShadow(true);
-		}
-		A->SetActorScale3D(FVector(HunterModelScale));
-		A->SetActorHiddenInGame(true);
-		HunterActors.Add(A);
-	}
-	while (HunterActors.Num() > Want)
-	{
-		AActor* A = HunterActors.Pop();
-		if (IsValid(A))
-		{
-			A->Destroy();
-		}
-	}
-	const FVector Center = GetArenaGS() ? GetArenaGS()->ArenaCenter : EllicArenaConst::DefaultCenter();
-	for (int32 i = 0; i < Want && i < HunterActors.Num(); ++i)
-	{
-		ASkeletalMeshActor* A = HunterActors[i];
-		if (!IsValid(A))
-		{
-			continue;
-		}
-		const FBossHunterVis& H = PendingHunters[i];
-		A->SetActorHiddenInGame(!H.bAlive);
-		if (H.bAlive)
-		{
-			const FVector Loc(Center.X + H.Rel.X, Center.Y + H.Rel.Y, Center.Z + HunterFloorZ);
-			A->SetActorLocationAndRotation(Loc, FRotator(0.0f, H.Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
-		}
-	}
-}
-
 void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool bFire)
 {
 	if (PoseInFlight >= 3)
@@ -418,7 +257,7 @@ void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool
 	if (!bLoggedFirstPose)
 	{
 		bLoggedFirstPose = true;
-		UE_LOG(LogTemp, Display, TEXT("EllicBoss: sending first pose of old VR player %s"), *Payload);
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: sending first pose of headset pilot (old VRPawn) %s"), *Payload);
 	}
 
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
@@ -561,7 +400,7 @@ void AEllicBossGameMode::RequestBossState()
 		else if (Phase == TEXT("results")) PhaseRu = TEXT("результаты");
 		FString SimSource = TEXT("sim"); St->TryGetStringField(TEXT("sim_source"), SimSource);
 		bool bConnected = false; St->TryGetBoolField(TEXT("sim_connected"), bConnected);
-		const FString PilotLabel = SimSource == TEXT("unreal") ? TEXT("старый VR-игрок (Unreal) — босс ELLIC") : TEXT("ПК-симулятор");
+		const FString PilotLabel = SimSource == TEXT("unreal") ? TEXT("пилот в шлеме (старый VRPawn, Unreal) — босс ELLIC") : TEXT("ПК-симулятор");
 		HudLine2 = FString::Printf(TEXT("Пилот: %s [%s] · раунд %d"), *PilotLabel, bConnected ? TEXT("на связи") : TEXT("нет связи"), Round);
 
 		const TSharedPtr<FJsonObject>* CombatPtr = nullptr;
@@ -593,9 +432,9 @@ void AEllicBossGameMode::RequestBossState()
 					Vis.Rel = FVector((HX - ArenaMapCX) * 100.0, (HY - ArenaMapCY) * 100.0, 0.0);
 					Vis.Yaw = static_cast<float>(HYaw);
 					Vis.bAlive = bAlive && !bInactive;
-					HO->TryGetStringField(TEXT("hero"), Vis.Hero);
 					PendingHunters.Add(Vis);
 				}
+				bHuntersUpdatePending = true;
 			}
 
 			const TSharedPtr<FJsonObject>* MachinePtr = nullptr;
@@ -642,16 +481,22 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		return;
 	}
 
-	// Старый GameMode считает таймер матча и может перевести фазу в Finished; в Boss-режиме
-	// старая круглая арена и старый VR-игрок всегда остаются в активном состоянии.
-	if (AEllicArenaGameState* GS = GetArenaGS())
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
 	{
-		if (GS->Phase != EEllicArenaPhase::Playing)
-		{
-			GS->Phase = EEllicArenaPhase::Playing;
-		}
-		GS->RemainingTime = 99999.0f;
+		return;
 	}
+
+	// Старый GameMode считает таймер матча и может перевести фазу в Waiting/Finished;
+	// в Boss-режиме круглая арена всегда в активном состоянии, ждём шлем-клиента с пилотом.
+	if (GS->Phase != EEllicArenaPhase::Playing)
+	{
+		GS->Phase = EEllicArenaPhase::Playing;
+	}
+	GS->RemainingTime = 99999.0f;
+	GS->bBossMode = true;
+	GS->bSlot0Connected = (Slot0PC != nullptr);
+	GS->bSlot1Connected = false;
 
 	Elapsed += DeltaSeconds;
 
@@ -667,51 +512,23 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 #endif
 	}
 
-	APlayerController* PC = Slot0PC.Get();
-	if (!PC)
+	// Припасы и модели охотников из /api/sim_state передаём реплицируемому актёру:
+	// на ПК он строит их локально, а в шлем-клиент состояния приходят по сети.
+	if (BossVisuals)
 	{
-		return;
-	}
-	APawn* Pawn = PC->GetPawn();
-	if (!Pawn)
-	{
-		return;
-	}
-
-	if (!bInputConfigured)
-	{
-		PC->SetInputMode(FInputModeGameOnly());
-		PC->bShowMouseCursor = false;
-		PC->SetViewTargetWithBlend(Pawn, 0.0f);
-		bInputConfigured = true;
-	}
-	if (!bLoggedFirstTick)
-	{
-		bLoggedFirstTick = true;
-		UE_LOG(LogTemp, Display, TEXT("EllicBoss: pilot tick active, old VR player pawn=%s at (%.0f,%.0f,%.0f)"),
-			*Pawn->GetClass()->GetName(), Pawn->GetActorLocation().X, Pawn->GetActorLocation().Y, Pawn->GetActorLocation().Z);
-	}
-	if (bSupplyUpdatePending)
-	{
-		bSupplyUpdatePending = false;
-		ApplySupplyVisuals();
-	}
-	SyncHunterVisuals();
-
-	AEllicArenaGameState* GS = GetArenaGS();
-	const FVector Center = GS ? GS->ArenaCenter : EllicArenaConst::DefaultCenter();
-	if (CachedPawn != Pawn)
-	{
-		CachedPawn = Pawn;
-		bPilotInitialized = false;
-	}
-	if (!bPilotInitialized)
-	{
-		PilotYaw = Pawn->GetActorRotation().Yaw;
-		bPilotInitialized = true;
+		if (bSupplyUpdatePending)
+		{
+			bSupplyUpdatePending = false;
+			BossVisuals->SetSupplies(PendingSupplyBoxes, PendingSupplySafe, PendingSupplyOpen);
+		}
+		if (bHuntersUpdatePending)
+		{
+			bHuntersUpdatePending = false;
+			BossVisuals->SetHunters(PendingHunters);
+		}
 	}
 
-	// Каждый новый раунд старый VR-игрок (босс ELLIC) начинает из центра круглой арены.
+	// Каждый новый раунд (и после переподключения шлема) старый VRPawn-пилот возвращается в центр арены.
 	if (LastPhase == TEXT("playing") && (LastRound != AppliedRound || bNeedPilotReset))
 	{
 		AppliedRound = LastRound;
@@ -719,49 +536,38 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		TeleportPilotToCenter();
 	}
 
-	// ПК-управление старым VR-игроком (работает и без шлема): W/S — ход, A/D — поворот.
-	const float ForwardInput = ((PC->IsInputKeyDown(EKeys::W) || PC->IsInputKeyDown(EKeys::Up)) ? 1.0f : 0.0f)
-		- ((PC->IsInputKeyDown(EKeys::S) || PC->IsInputKeyDown(EKeys::Down)) ? 1.0f : 0.0f);
-	const float TurnInput = ((PC->IsInputKeyDown(EKeys::D) || PC->IsInputKeyDown(EKeys::Right)) ? 1.0f : 0.0f)
-		- ((PC->IsInputKeyDown(EKeys::A) || PC->IsInputKeyDown(EKeys::Left)) ? 1.0f : 0.0f);
-	PilotYaw = FRotator::NormalizeAxis(PilotYaw + TurnInput * PilotTurnSpeed * DeltaSeconds);
-	const FVector Forward = FRotator(0.0f, PilotYaw, 0.0f).Vector();
-
-	FVector Loc = Pawn->GetActorLocation();
-	FVector Target = Loc + Forward * ForwardInput * PilotSpeed * DeltaSeconds;
-	// Держим пилота внутри круглой арены (радиус 1000 см, запас 100 см).
-	FVector2D Offset(Target.X - Center.X, Target.Y - Center.Y);
-	if (Offset.Size() > ArenaRadiusForPilot)
+	AEllicArenaPlayerController* PilotPC = Cast<AEllicArenaPlayerController>(Slot0PC);
+	if (PilotPC && !bLoggedFirstTick)
 	{
-		Offset = Offset.GetSafeNormal() * ArenaRadiusForPilot;
-		Target.X = Center.X + Offset.X;
-		Target.Y = Center.Y + Offset.Y;
+		bLoggedFirstTick = true;
+		const APawn* PilotPawn = PilotPC->GetPawn();
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: remote headset pilot active, slot 0, old VRPawn=%s, netconn=%s"),
+			PilotPawn ? *PilotPawn->GetClass()->GetName() : TEXT("null"),
+			PilotPC->GetNetConnection() ? TEXT("yes") : TEXT("no"));
 	}
-	Pawn->SetActorLocationAndRotation(Target, FRotator(0.0f, PilotYaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
-
-	const FVector After = Pawn->GetActorLocation();
-	// Огонь основного орудия: ЛКМ/Пробел на ПК или левый триггер VR-контроллера (как в старой арене).
-	auto IsTriggerHeld = [PC](const TCHAR* ClickName, const TCHAR* AxisName) -> bool
+	if (!PilotPC && !bLoggedWaitingForPilot)
 	{
-		const FKey ClickKey = FKey(FName(ClickName));
-		const FKey AxisKey = FKey(FName(AxisName));
-		return PC->IsInputKeyDown(ClickKey) || PC->GetInputAnalogKeyState(AxisKey) > 0.35f;
-	};
-	const bool bFire = PC->IsInputKeyDown(EKeys::LeftMouseButton) || PC->IsInputKeyDown(EKeys::SpaceBar)
-		|| IsTriggerHeld(TEXT("PICOTouch_Left_Trigger_Click"), TEXT("PICOTouch_Left_Trigger_Axis"))
-		|| IsTriggerHeld(TEXT("PICOTouch_Left_Grip_Click"), TEXT("PICOTouch_Left_Grip_Axis"))
-		|| IsTriggerHeld(TEXT("OculusTouch_Left_Trigger_Click"), TEXT("OculusTouch_Left_Trigger_Axis"))
-		|| IsTriggerHeld(TEXT("Vive_Left_Trigger_Click"), TEXT("Vive_Left_Trigger_Axis"))
-		|| IsTriggerHeld(TEXT("ValveIndex_Left_Trigger_Click"), TEXT("ValveIndex_Left_Trigger_Axis"));
+		bLoggedWaitingForPilot = true;
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: waiting for headset client (menu -> client) on PC server %s; HTML hall=%s"), *BossServerBase, *HallUrl());
+	}
 
+	// Поза и огонь босса приходят из шлема: клиентский AEllicArenaPlayerController шлёт ServerUpdateLeftPose
+	// и ServerSetBossFireHeld, сервер сохраняет их в своём контроллере слота 0.
 	SendTimer += DeltaSeconds;
 	if (SendTimer >= PoseSendInterval)
 	{
 		SendTimer = 0.0f;
-		// Старая круглая арена: центр (0,0) = клетка (16,12) HTML-сетки 32x24; 1 м = 100 см.
-		const float GridX = (After.X - Center.X) / 100.0f + 16.0f;
-		const float GridY = (After.Y - Center.Y) / 100.0f + 12.0f;
-		SendPilotPose(GridX, GridY, PilotYaw, bFire);
+		FVector HeadLoc = FVector::ZeroVector;
+		FRotator HeadRot = FRotator::ZeroRotator;
+		if (PilotPC && PilotPC->GetServerHeadPose(HeadLoc, HeadRot))
+		{
+			// Старая круглая арена: центр = клетка (16,12) HTML-сетки 32x24; 1 м = 100 см.
+			// Yaw головы шлема = направление взгляда в мире (0° = +X), совпадает с yaw босса в HTML.
+			const FVector Center = GS->ArenaCenter;
+			const float GridX = (HeadLoc.X - Center.X) / 100.0f + 16.0f;
+			const float GridY = (HeadLoc.Y - Center.Y) / 100.0f + 12.0f;
+			SendPilotPose(GridX, GridY, HeadRot.Yaw, PilotPC->IsBossFireHeld());
+		}
 	}
 
 	StateTimer += DeltaSeconds;
@@ -773,10 +579,10 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 
 	if (GEngine)
 	{
-		GEngine->AddOnScreenDebugMessage(0xB0551, 0.3f, FColor::Yellow, TEXT("ELLIC · БОСС ПРОТИВ ЗАЛА — СТАРЫЙ VR-ИГРОК (Unreal) = БОСС ELLIC"));
+		GEngine->AddOnScreenDebugMessage(0xB0551, 0.3f, FColor::Yellow, TEXT("ELLIC · БОСС ПРОТИВ ЗАЛА — ПК-СЕРВЕР (Unreal) + ПИЛОТ В ШЛЕМЕ (старый VRPawn)"));
 		GEngine->AddOnScreenDebugMessage(0xB0552, 0.3f, FColor::Cyan, HudLine1);
 		GEngine->AddOnScreenDebugMessage(0xB0553, 0.3f, FColor::White, HudLine2);
 		GEngine->AddOnScreenDebugMessage(0xB0554, 0.3f, FColor::Silver,
-			FString::Printf(TEXT("W/S — ход · A/D — поворот · ЛКМ/Пробел — огонь · зал: %s · F7 — старая арена / F8 — Босс"), *HallUrl()));
+			FString::Printf(TEXT("Сервер: ПК + Unreal · шлем подключается через меню (client) · зал: %s"), *HallUrl()));
 	}
 }
