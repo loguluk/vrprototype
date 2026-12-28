@@ -202,6 +202,9 @@
     const lobby = $('lobbyScreen'), game = $('gameView'), res = $('resultsScreen'), cd = $('countdownOverlay');
     lobby.classList.remove('active'); game.classList.remove('active'); res.classList.remove('active');
     cd.style.display = 'none';
+    // В бою/паузе канвас и сенсорные кнопки занимают весь экран устройства (без верхней полосы).
+    document.body.classList.toggle('in-game', ph === 'playing' || ph === 'paused');
+    document.body.classList.toggle('portrait', window.innerHeight > window.innerWidth);
     if (ph === 'lobby' || ph === 'countdown') {
       lobby.classList.add('active');
       renderLobby();
@@ -218,7 +221,8 @@
       game.classList.add('active');
       if (!rafRun) { rafRun = true; requestAnimationFrame(frame); }
       renderGameHUD();
-      if (canvas && (canvas.width === 300 || canvas.width === 0)) resizeCanvas();
+      // После смены класса/ориентации пересчитываем размер canvas под весь экран.
+      requestAnimationFrame(() => { resizeCanvas(); });
     } else if (ph === 'results') {
       res.classList.add('active');
       renderResults();
@@ -362,6 +366,9 @@
     }
     localMe = { p, role, view, hunter: isHunter ? findHunterState(role) : null, turret: isTurret ? findTurretState(role) : null };
     hideWaitOverlay();
+    // Если раньше показывался оверлей ожидания, контейнер управления мог остаться скрытым —
+    // при появлении роли/активного бойца возвращаем кнопки (dpad/огонь/турель).
+    $('touchControls').classList.remove('hidden');
     // overlays
     const pause = $('pauseOverlay'); pause.classList.toggle('active', !!comp.paused);
     if (comp.paused) $('pauseReason').textContent = c.pause_reason || state.pause_reason || '';
@@ -522,6 +529,11 @@
     document.addEventListener('visibilitychange', () => { if (document.hidden) clearInputs(true); });
     window.addEventListener('blur', () => clearInputs(true));
     window.addEventListener('resize', () => { resizeCanvas(); updateOrientation(); });
+    window.addEventListener('orientationchange', () => { updateOrientation(); requestAnimationFrame(() => resizeCanvas()); });
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => { updateOrientation(); requestAnimationFrame(() => resizeCanvas()); });
+      window.visualViewport.addEventListener('scroll', () => { requestAnimationFrame(() => resizeCanvas()); });
+    }
     updateOrientation();
     document.body.addEventListener('touchstart', () => {}, { passive: true });
   }
@@ -560,14 +572,16 @@
   // ---------------------------------------------------------------- raycaster rendering
   function resizeCanvas() {
     if (!canvas) return;
-    const cw = canvas.clientWidth || window.innerWidth, ch = canvas.clientHeight || window.innerHeight;
+    const vv = window.visualViewport;
+    const cw = canvas.clientWidth || (vv ? vv.width : window.innerWidth) || window.innerWidth;
+    const ch = canvas.clientHeight || (vv ? vv.height : window.innerHeight) || window.innerHeight;
     if (cw <= 0 || ch <= 0) return;
     viewW = cw; viewH = ch;
-    // Повышенное внутреннее разрешение (до 960 px по ширине): графика на телефоне и ПК заметно чётче.
+    // Повышенное внутреннее разрешение (до 1080 px по ширине): графика на телефоне и ПК заметно чётче.
     // Верхний предел щадит батарею/CPU при 8–12 телефонах; при необходимости снижается через ?q=low.
     const lowQ = /[?&]q=low\b/.test(location.search);
-    const iw = lowQ ? Math.max(280, Math.min(430, Math.round(cw * 0.55))) : Math.max(480, Math.min(960, Math.round(cw * 0.9)));
-    const ih = Math.max(240, Math.min(640, Math.round(iw * ch / cw)));
+    const iw = lowQ ? Math.max(320, Math.min(480, Math.round(cw * 0.55))) : Math.max(560, Math.min(1080, Math.round(cw * 0.95)));
+    const ih = Math.max(240, Math.min(1200, Math.round(iw * ch / cw)));
     if (canvas.width !== iw || canvas.height !== ih) { canvas.width = iw; canvas.height = ih; }
   }
   function cellSolid(walls, x, y) {

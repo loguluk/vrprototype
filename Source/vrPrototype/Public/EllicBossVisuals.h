@@ -5,9 +5,15 @@
 #include "EllicBossVisuals.generated.h"
 
 class ASkeletalMeshActor;
+class USceneComponent;
 class USkeletalMesh;
 class UTexture2D;
 class UMaterialInstanceDynamic;
+class UMaterialInterface;
+class UStaticMesh;
+class UStaticMeshComponent;
+class UWidgetComponent;
+class UEllicHunterBarWidget;
 
 USTRUCT()
 struct FBossHunterVis
@@ -22,14 +28,74 @@ struct FBossHunterVis
 
 	UPROPERTY()
 	bool bAlive = true;
+
+	UPROPERTY()
+	int32 Hp = 0;
+
+	UPROPERTY()
+	int32 MaxHp = 0;
+
+	UPROPERTY()
+	float RespawnIn = 0.0f;
+
+	UPROPERTY()
+	float ProtectIn = 0.0f;
+
+	UPROPERTY()
+	FString Name;
+};
+
+USTRUCT()
+struct FBossCabinState
+{
+	GENERATED_BODY()
+
+	UPROPERTY() bool bActive = false;
+	UPROPERTY() bool bMoving = false;
+	UPROPERTY() bool bPaused = false;
+	UPROPERTY() int32 Round = 0;
+	UPROPERTY() float Armor = 0.0f;
+	UPROPERTY() float MaxArmor = 0.0f;
+	UPROPERTY() float Hull = 0.0f;
+	UPROPERTY() float MaxHull = 0.0f;
+	UPROPERTY() int32 PilotMag = 0;
+	UPROPERTY() int32 PilotMaxMag = 0;
+	UPROPERTY() float CrewScore = 0.0f;
+	UPROPERTY() float HunterScore = 0.0f;
+	UPROPERTY() float Goal = 0.0f;
+	UPROPERTY() float TimeLeft = 0.0f;
+	UPROPERTY() FString Mode = TEXT("timed");
+};
+
+/** Локальная составная 3D-модель припаса (коробка/точка подбора): несколько мешей на одном актёре. */
+UCLASS()
+class VRPROTOTYPE_API AEllicBossProp : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AEllicBossProp();
+
+	virtual void Tick(float DeltaSeconds) override;
+
+	void AddPart(UStaticMesh* Mesh, const FVector& RelLoc, const FRotator& RelRot, const FVector& RelScale, UMaterialInterface* Mat);
+	void SetPickupAnimation(float InSpinSpeed, float InBobAmp, float InBobSpeed, float InPhase);
+
+private:
+	UPROPERTY() TObjectPtr<USceneComponent> Root;
+	UPROPERTY() TArray<TObjectPtr<UStaticMeshComponent>> Parts;
+	float SpinSpeed = 0.0f;
+	float BobAmp = 0.0f;
+	float BobSpeed = 0.0f;
+	float BobPhase = 0.0f;
+	float Age = 0.0f;
 };
 
 /**
  * Реплицируемые визуальные объекты режима «Босс против зала»:
- * автоматические припасы (4 коробки + 4 зелёных +1 + 4 голубых +3) и модели охотников.
- * Создаётся на ПК-сервере, состояния (позиции/жизнь) репликуются в шлем-клиент,
- * а локальные меши (AStaticMeshActor / ASkeletalMeshActor с SK_ISO_Mech) строятся и на сервере, и на клиенте.
- * Так пилот в шлеме видит и припасы, и врагов-моделей, а не только серверный экран.
+ *  - автоматические припасы (4 коробки + 4 зелёных +1 + 4 голубых +3) в виде составных моделей;
+ *  - модели охотников SK_ISO_Mech с самосветящейся текстурой, мировыми полосками HP над головами;
+ *  - состояние кабины пилота (броня, корпус, патроны, цель, счёт) для HUD в шлеме.
  */
 UCLASS()
 class VRPROTOTYPE_API AEllicBossVisuals : public AActor
@@ -40,59 +106,50 @@ public:
 	AEllicBossVisuals();
 
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
-	/** Вызывается на сервере из AEllicBossGameMode при обновлении /api/sim_state. */
 	void SetSupplies(const TArray<FVector>& InBoxes, const TArray<FVector>& InSafe, const TArray<FVector>& InOpen);
 	void SetHunters(const TArray<FBossHunterVis>& InHunters);
+	void SetCabinState(const FBossCabinState& InState);
+	const FBossCabinState& GetCabinState() const { return CabinState; }
+	const TArray<FBossHunterVis>& GetHunters() const { return Hunters; }
 
 private:
-	UFUNCTION()
-	void OnRep_Supplies();
-
-	UFUNCTION()
-	void OnRep_Hunters();
+	UFUNCTION() void OnRep_Supplies();
+	UFUNCTION() void OnRep_Hunters();
 
 	void EnsureAssets();
 	void RefreshSupplies();
 	void RefreshHunters();
+	void UpdateHunterWidgets();
 	FVector ArenaCenter() const;
+	bool GetLocalCamera(FVector& OutLoc, FRotator& OutRot) const;
 
-	UPROPERTY(ReplicatedUsing = OnRep_Supplies)
-	TArray<FVector> Boxes;
+	UPROPERTY(ReplicatedUsing = OnRep_Supplies) TArray<FVector> Boxes;
+	UPROPERTY(ReplicatedUsing = OnRep_Supplies) TArray<FVector> SafePickups;
+	UPROPERTY(ReplicatedUsing = OnRep_Supplies) TArray<FVector> OpenPickups;
+	UPROPERTY(ReplicatedUsing = OnRep_Hunters) TArray<FBossHunterVis> Hunters;
+	UPROPERTY(Replicated) FBossCabinState CabinState;
 
-	UPROPERTY(ReplicatedUsing = OnRep_Supplies)
-	TArray<FVector> SafePickups;
+	UPROPERTY() TObjectPtr<USceneComponent> Root;
+	UPROPERTY() TArray<TObjectPtr<AEllicBossProp>> SupplyProps;
+	UPROPERTY() TArray<TObjectPtr<ASkeletalMeshActor>> HunterActors;
+	UPROPERTY() TArray<TObjectPtr<UWidgetComponent>> HunterBarComps;
+	UPROPERTY() TArray<TObjectPtr<UEllicHunterBarWidget>> HunterBarWidgets;
 
-	UPROPERTY(ReplicatedUsing = OnRep_Supplies)
-	TArray<FVector> OpenPickups;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatBox;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatSafe;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatOpen;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatDark;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatSteel;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatBrass;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatWhite;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> SupplyMatGlow;
 
-	UPROPERTY(ReplicatedUsing = OnRep_Hunters)
-	TArray<FBossHunterVis> Hunters;
-
-	UPROPERTY()
-	TArray<TObjectPtr<AActor>> SupplyActors;
-
-	UPROPERTY()
-	TArray<TObjectPtr<ASkeletalMeshActor>> HunterActors;
-
-	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> SupplyMatBox;
-
-	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> SupplyMatSafe;
-
-	UPROPERTY()
-	TObjectPtr<UMaterialInstanceDynamic> SupplyMatOpen;
-
-	UPROPERTY()
-	TObjectPtr<USkeletalMesh> HunterMesh;
-
-	UPROPERTY()
-	TObjectPtr<UTexture2D> HunterAlbedo;
-
-	UPROPERTY()
-	TObjectPtr<UTexture2D> HunterAlbedoNcl;
+	UPROPERTY() TObjectPtr<USkeletalMesh> HunterMesh;
+	UPROPERTY() TObjectPtr<UTexture2D> HunterAlbedo;
+	UPROPERTY() TObjectPtr<UTexture2D> HunterAlbedoNcl;
 
 	float HunterModelScale = 0.222f;
 	float HunterFloorZ = 0.0f;

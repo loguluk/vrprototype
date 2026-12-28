@@ -12,6 +12,8 @@ class UStaticMeshComponent;
 class UEllicArenaHudWidget;
 class UEllicArenaMenuWidget;
 class UEllicServerStatusWidget;
+class UEllicBossCabinWidget;
+class AEllicBossVisuals;
 class AEllicArenaGameState;
 class AEllicArenaPlayerController;
 
@@ -104,6 +106,7 @@ private:
 	void UpdateLocalClientInput(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);
 	void UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds);
 	void UpdateLocalCabin(APawn* Pawn);
+	void UpdateBossCabinHud(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);
 	void UpdateLocalLaser(const FVector& AimStart, const FVector& AimDir, bool bPlaying);
 	void UpdateRay(UStaticMeshComponent* Ray, const FVector& Start, const FVector& End, float Thickness);
 	USceneComponent* FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const;
@@ -168,6 +171,15 @@ private:
 	bool bCabinCreated = false;
 
 	UPROPERTY()
+	TObjectPtr<UWidgetComponent> BossCabinHudComp;
+
+	UPROPERTY()
+	TObjectPtr<UEllicBossCabinWidget> BossCabinHud;
+
+	TWeakObjectPtr<AEllicBossVisuals> CachedBossVisuals;
+	float BossHudTimer = 0.0f;
+
+	UPROPERTY()
 	TObjectPtr<UWidgetComponent> OldVrWidgetComp;
 
 	UPROPERTY()
@@ -230,6 +242,9 @@ private:
 
 	// Optional command-line test driver (inactive unless -EllicAutoSide=Sharks|Robots is passed).
 	FString AutoSide;
+	bool bAutoFireTest = false;
+	float AutoFireElapsed = 0.0f;
+	bool bFakeCabinTest = false;
 	bool bAutoRealShoot = false;
 	bool bAutoWalkTest = false;
 	bool bAutoWalkInit = false;

@@ -432,6 +432,16 @@ void AEllicBossGameMode::RequestBossState()
 					Vis.Rel = FVector((HX - ArenaMapCX) * 100.0, (HY - ArenaMapCY) * 100.0, 0.0);
 					Vis.Yaw = static_cast<float>(HYaw);
 					Vis.bAlive = bAlive && !bInactive;
+					double Hp = 0, MaxHp = 0, RespawnIn = 0, ProtectIn = 0;
+					HO->TryGetNumberField(TEXT("hp"), Hp);
+					HO->TryGetNumberField(TEXT("max_hp"), MaxHp);
+					HO->TryGetNumberField(TEXT("respawn_in"), RespawnIn);
+					HO->TryGetNumberField(TEXT("protect_in"), ProtectIn);
+					HO->TryGetStringField(TEXT("name"), Vis.Name);
+					Vis.Hp = FMath::RoundToInt(Hp);
+					Vis.MaxHp = FMath::RoundToInt(MaxHp);
+					Vis.RespawnIn = static_cast<float>(RespawnIn);
+					Vis.ProtectIn = static_cast<float>(ProtectIn);
 					PendingHunters.Add(Vis);
 				}
 				bHuntersUpdatePending = true;
@@ -455,6 +465,10 @@ void AEllicBossGameMode::RequestBossState()
 			C->TryGetNumberField(TEXT("crew_score"), CrewScore);
 			C->TryGetNumberField(TEXT("hunter_score"), HunterScore);
 			C->TryGetNumberField(TEXT("time_left"), TimeLeft);
+			double Goal = 0;
+			bool bPaused = false;
+			C->TryGetNumberField(TEXT("goal"), Goal);
+			C->TryGetBoolField(TEXT("paused"), bPaused);
 			const FString Mode = C->HasField(TEXT("mode")) ? C->GetStringField(TEXT("mode")) : TEXT("timed");
 			const FString TimerStr = Mode == TEXT("timed")
 				? FString::Printf(TEXT("%d:%02d"), FMath::FloorToInt(TimeLeft / 60.0f), FMath::FloorToInt(FMath::Fmod(TimeLeft, 60.0f)))
@@ -463,10 +477,37 @@ void AEllicBossGameMode::RequestBossState()
 				TEXT("Фаза: %s · %s · броня %.0f/%.0f · корпус %.0f/%.0f · орудие %d/%d · ELLIC %s · урон экипаж %.0f : охотники %.0f"),
 				*PhaseRu, *TimerStr, Armor, MaxArmor, Hull, MaxHull, PilotMag, PilotMaxMag,
 				bMoving ? TEXT("едет") : TEXT("стоит"), CrewScore, HunterScore);
+			if (BossVisuals)
+			{
+				FBossCabinState CS;
+				CS.bActive = true;
+				CS.bMoving = bMoving;
+				CS.bPaused = bPaused;
+				CS.Round = Round;
+				CS.Armor = static_cast<float>(Armor);
+				CS.MaxArmor = static_cast<float>(MaxArmor);
+				CS.Hull = static_cast<float>(Hull);
+				CS.MaxHull = static_cast<float>(MaxHull);
+				CS.PilotMag = PilotMag;
+				CS.PilotMaxMag = PilotMaxMag;
+				CS.CrewScore = static_cast<float>(CrewScore);
+				CS.HunterScore = static_cast<float>(HunterScore);
+				CS.Goal = static_cast<float>(Goal);
+				CS.TimeLeft = static_cast<float>(TimeLeft);
+				CS.Mode = Mode;
+				BossVisuals->SetCabinState(CS);
+			}
 		}
 		else
 		{
 			HudLine1 = FString::Printf(TEXT("Фаза: %s · раунд %d · бой ещё не начат (запустите раунд на экране зала)"), *PhaseRu, Round);
+			if (BossVisuals)
+			{
+				FBossCabinState Idle;
+				Idle.bActive = false;
+				Idle.Round = Round;
+				BossVisuals->SetCabinState(Idle);
+			}
 		}
 	});
 	Req->ProcessRequest();

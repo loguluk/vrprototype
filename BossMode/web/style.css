@@ -181,3 +181,128 @@ body.portrait #rotateHint{display:flex}
 #pilotCanvasWrap{background:#0a1426;border:1px solid var(--line);border-radius:14px;overflow:hidden;height:62vh}
 #pilotCanvas{width:100%;height:100%;display:block}
 .kbd{display:inline-block;background:#1e293b;border:1px solid #475569;border-radius:6px;padding:2px 7px;font-weight:800;color:#fff;margin:0 2px}
+
+/* ---------------- Адаптив под экраны телефонов / планшетов ---------------- */
+html,body{height:100%;height:100dvh;width:100%;overflow:hidden}
+#app{height:100%;height:100dvh;width:100%}
+#hallApp{height:100%;height:100dvh}
+button{touch-action:manipulation;min-height:44px}
+input,select{font-size:16px}
+#screen{width:100%}
+/* В игре канвас и кнопки растягиваются на весь экран устройства (включая верхнюю полосу) */
+body.in-game #topbar{display:none}
+#gameView{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;z-index:100;--edge:clamp(8px,2.2vmin,26px);--dpad:clamp(150px,36vmin,310px);--fire:clamp(104px,27vmin,230px);--gap:clamp(4px,1.1vmin,10px)}
+#gameView.active{display:block}
+#viewCanvas{width:100%;height:100%;inset:0}
+#hud{font-size:clamp(11px,1.9vmin,18px)}
+.hudTop{top:max(6px,env(safe-area-inset-top));left:max(6px,env(safe-area-inset-left));right:max(6px,env(safe-area-inset-right));gap:clamp(4px,1.4vmin,12px);flex-wrap:nowrap}
+.hudSelf{padding:clamp(4px,1.1vmin,10px) clamp(7px,1.8vmin,14px);gap:clamp(5px,1.4vmin,12px);border-radius:clamp(9px,2vmin,16px);min-width:0}
+.hudSelf .av{width:clamp(28px,6vmin,52px);height:clamp(28px,6vmin,52px);font-size:clamp(16px,3.8vmin,30px)}
+.hudSelf .who{font-size:clamp(12px,2.1vmin,20px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:30vw}
+.hudSelf .lbl{font-size:clamp(10px,1.6vmin,14px)}
+.hudMid{padding:clamp(4px,1.1vmin,10px) clamp(8px,2vmin,18px);border-radius:clamp(9px,2vmin,16px);flex:0 1 auto;min-width:0}
+.hudRight{gap:clamp(4px,1.2vmin,10px)}
+.hudCard{padding:clamp(4px,1.1vmin,10px) clamp(7px,1.8vmin,14px);border-radius:clamp(9px,2vmin,16px);font-size:clamp(11px,1.8vmin,16px)}
+.hudBottomLeft{left:max(8px,env(safe-area-inset-left));bottom:calc(var(--dpad) + var(--edge) + 8px);gap:clamp(4px,1.2vmin,10px)}
+.hudBottomRight{right:max(8px,env(safe-area-inset-right));bottom:calc(var(--fire) + var(--edge) + 8px);gap:clamp(4px,1.2vmin,10px)}
+.crosshair{width:clamp(22px,5vmin,44px);height:clamp(22px,5vmin,44px)}
+.fireHint{left:50%;bottom:calc(var(--dpad) + var(--edge) + 38px);font-size:clamp(11px,1.9vmin,17px);padding:5px 12px;max-width:88vw}
+.toasts{top:clamp(70px,13vmin,130px);width:88%;max-width:600px}
+.toast{font-size:clamp(11px,1.8vmin,16px);padding:6px 12px}
+.overlayCenter{padding:clamp(12px,3vmin,32px)}
+.overlayCenter .title{font-size:clamp(18px,4vmin,34px)}
+.overlayCenter .big{font-size:clamp(48px,16vmin,120px)}
+.alertBanner{font-size:clamp(16px,3.6vmin,32px);padding:clamp(8px,2vmin,16px) clamp(14px,4vmin,34px)}
+#touchControls{inset:0;width:100%;height:100%}
+#dpad{left:max(var(--edge),env(safe-area-inset-left));bottom:max(var(--edge),env(safe-area-inset-bottom));width:var(--dpad);height:var(--dpad);gap:var(--gap)}
+.tbtn{border-radius:clamp(12px,2.4vmin,24px);font-size:clamp(20px,4.8vmin,44px);border-width:clamp(1.5px,.3vmin,3px)}
+#btnFire{right:max(var(--edge),env(safe-area-inset-right));bottom:max(var(--edge),env(safe-area-inset-bottom));width:var(--fire);height:var(--fire);font-size:clamp(15px,3.2vmin,28px);border-width:clamp(2.5px,.5vmin,5px)}
+#turretTurn{left:max(var(--edge),env(safe-area-inset-left));bottom:max(var(--edge),env(safe-area-inset-bottom));gap:clamp(6px,1.6vmin,16px)}
+#turretTurn .tbtn{width:clamp(64px,16vmin,140px);height:clamp(64px,16vmin,140px);border-radius:50%;font-size:clamp(18px,4.2vmin,38px)}
+#aimDragHint{bottom:calc(var(--fire) + var(--edge) + 10px);font-size:clamp(10px,1.8vmin,15px);max-width:80vw;text-align:center}
+/* Лобби, профиль, роли и результаты на всю ширину/высоту экрана телефона */
+.screen{padding:clamp(8px,2.4vmin,22px);-webkit-overflow-scrolling:touch}
+#lobbyInner{max-width:min(1100px,100%);width:100%;gap:clamp(8px,2vmin,16px)}
+.brand{font-size:clamp(20px,4.6vmin,34px)}
+.sub{font-size:clamp(12px,2.1vmin,17px)}
+.card{padding:clamp(10px,2.2vmin,20px);border-radius:clamp(12px,2.4vmin,20px)}
+.card .small,.card .muted{font-size:clamp(11px,1.9vmin,15px)}
+.profile-preview{gap:clamp(8px,2vmin,16px)}
+.grid-avatars{grid-template-columns:repeat(auto-fit,minmax(clamp(62px,13vmin,112px),1fr));gap:clamp(5px,1.3vmin,12px)}
+.avatar-opt{padding:clamp(4px,1vmin,9px);font-size:clamp(10px,1.7vmin,13px);min-height:clamp(72px,15vmin,118px)}
+.avatar-opt .av{width:clamp(36px,8vmin,66px);height:clamp(36px,8vmin,66px);font-size:clamp(20px,4.8vmin,38px)}
+.heroes{grid-template-columns:repeat(auto-fit,minmax(clamp(150px,28vmin,300px),1fr));gap:clamp(6px,1.6vmin,12px)}
+.hero-opt{padding:clamp(7px,1.6vmin,12px);gap:clamp(6px,1.5vmin,12px);min-height:clamp(56px,11vmin,84px)}
+.hero-icon{width:clamp(34px,7vmin,54px);height:clamp(34px,7vmin,54px);font-size:clamp(16px,3.4vmin,26px);flex:0 0 auto}
+.roles{grid-template-columns:repeat(auto-fit,minmax(clamp(160px,34vmin,340px),1fr));gap:clamp(6px,1.6vmin,12px)}
+.role-btn{min-height:clamp(58px,11vmin,100px);padding:clamp(10px,2vmin,18px);font-size:clamp(14px,2.5vmin,20px);border-radius:clamp(10px,2vmin,16px)}
+.role-btn .em{font-size:clamp(22px,4.8vmin,38px)}
+#lobbyInner button:not(.small),#roleCard button,#profileCard button{min-height:clamp(46px,9vmin,64px);font-size:clamp(14px,2.4vmin,19px);padding:clamp(9px,1.8vmin,14px) clamp(12px,2.6vmin,20px)}
+#lobbyInner input[type=text],#lobbyInner input:not([type]){min-height:clamp(44px,8vh,56px);font-size:16px}
+#cropBox canvas{width:clamp(120px,28vmin,220px);height:clamp(120px,28vmin,220px)}
+.grid-avatars,.heroes,.roles{width:100%}
+.resWrap{max-width:min(1100px,100%);width:100%;gap:clamp(8px,2vmin,16px)}
+.resTitle{font-size:clamp(21px,4.8vmin,38px)}
+.resReason{font-size:clamp(13px,2.2vmin,19px)}
+.resScore{font-size:clamp(15px,2.8vmin,24px)}
+.resTable{font-size:clamp(11px,1.9vmin,16px)}
+.resTable th,.resTable td{padding:clamp(4px,1.2vmin,10px) clamp(4px,1.2vmin,10px)}
+#resultsScreen .card{overflow-x:auto}
+.overlayCenter#countdownOverlay{position:fixed;inset:0;z-index:120;background:rgba(4,9,18,.78)}
+#rotateHint{z-index:130;font-size:clamp(10px,1.8vmin,14px);padding:4px 12px;bottom:max(4px,env(safe-area-inset-bottom))}
+@media (max-width:520px){
+  /* Узкий телефон (портрет): компактная верхняя строка HUD без переноса и наложений. */
+  .hudTop{gap:4px;align-items:flex-start;flex-wrap:nowrap}
+  .hudSelf{padding:3px 6px;gap:4px;flex:0 1 auto;max-width:34vw}
+  .hudSelf .av{width:24px;height:24px;font-size:14px}
+  .hudSelf .who{font-size:11px;max-width:20vw}
+  .hudSelf .lbl{display:none}
+  .hudMid{padding:3px 6px;font-size:10px;line-height:1.2}
+  .hudRight{flex-direction:column;flex-wrap:nowrap;gap:3px}
+  .hudCard{padding:3px 6px;font-size:10px;line-height:1.15}
+  .toasts{top:clamp(50px,10vmin,96px);width:92%}
+  .toast{font-size:10px;padding:4px 8px}
+  .hudBottomLeft{bottom:calc(var(--dpad) + var(--edge) + 6px)}
+  .hudBottomRight{bottom:calc(var(--fire) + var(--edge) + 6px)}
+  #topbar{padding:4px 8px}
+}
+@media (orientation:portrait){
+  #gameView{--dpad:clamp(140px,32vmin,240px);--fire:clamp(96px,24vmin,180px)}
+  .hudTop{flex-wrap:nowrap}
+  .hudRight{flex-direction:column;flex-wrap:nowrap}
+}
+@media (max-width:520px){
+  .toasts{top:clamp(78px,16vmin,140px)}
+}
+/* В портретной игре подсказка о повороте не должна перекрывать кнопки управления. */
+@media (orientation:portrait){
+  body.in-game #rotateHint{display:none}
+}
+/* Экран зала на телефонах/планшетах и узких окнах: одна колонка с вертикальной прокруткой,
+   компактные QR-карточки, панель оператора под сценой зала (а не поверх неё). */
+@media (max-width:900px), (orientation:portrait){
+  #hallApp{height:100dvh;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
+  #qrHeader{flex-wrap:wrap;padding:8px;gap:8px;align-items:stretch}
+  #qrHeader .qrCard{flex:1 1 170px;min-width:0;padding:6px 8px;gap:8px;border-radius:12px}
+  .qrCard img{width:clamp(64px,17vmin,108px);height:clamp(64px,17vmin,108px)}
+  .qrCard .qrTitle{font-size:clamp(13px,3.4vmin,18px)}
+  .qrCard .qrSub{font-size:clamp(10px,2.4vmin,13px);line-height:1.2}
+  .qrCard .expand{display:none}
+  #hallStatus{flex:1 1 100%;min-width:0;order:3;gap:4px}
+  #hallStatus .stTitle{font-size:clamp(15px,4vmin,20px)}
+  .qrInstructions{font-size:clamp(11px,2.6vmin,14px)}
+  #opToggle{position:static;margin-left:0 !important;align-self:flex-end;order:2;min-height:36px;padding:5px 10px}
+  #hallBody{flex-direction:column;min-height:0;flex:0 0 auto}
+  #hallMain{flex:0 0 auto;min-height:68dvh;padding:8px;overflow:visible}
+  #opPanel{width:100%;flex:0 0 auto;border-left:none;border-top:1px solid var(--line);overflow:visible;padding:8px}
+  #lobbyInner{max-width:100%;width:100%}
+  #battleTop{gap:6px}
+  .battleStat{min-width:clamp(92px,28vw,160px);padding:6px 9px}
+  .battleStat .v{font-size:clamp(17px,4.4vmin,24px)}
+  #hallCanvasWrap{min-height:clamp(190px,42dvh,420px)}
+  #hallAlert{font-size:clamp(17px,4.6vmin,32px);padding:10px 16px;width:88%;text-align:center}
+  #hallFeed{flex:1 1 100%;font-size:clamp(10px,2.2vmin,12px);max-height:96px}
+  .opGrid{grid-template-columns:1fr 1fr}
+  .opSection label{font-size:12px}
+}
+

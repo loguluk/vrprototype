@@ -65,7 +65,7 @@ DEFAULT_CONFIG = {
     'hull_turret_penalty': 1.0, 'hull_min_per_hunter': 4.0, 'crew_goal_per_hunter': 10.0,
     'hunter_hp': 2, 'hunter_ammo_start': 3, 'hunter_ammo_max': 6,
     'crew_ammo_start': 3, 'crew_ammo_max': 6, 'fire_interval': 0.4,
-    'hunter_respawn': 3.0, 'hunter_protect': 2.0, 'pickup_cooldown': 8.0,
+    'hunter_respawn': 10.0, 'hunter_protect': 2.0, 'pickup_cooldown': 8.0,
     'box_cooldown': 5.0, 'box_ammo': 3, 'armor_regen_delay': 3.0, 'armor_regen_rate': 1.0,
     'boss_speed': 3.2, 'boss_turn_speed': 90.0, 'hunter_speed': 3.2, 'hunter_turn_speed': 120.0,
     'turret_count': 2, 'move_window': 0.5, 'move_threshold': 0.35,

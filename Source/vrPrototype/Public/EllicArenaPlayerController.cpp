@@ -4,6 +4,8 @@
 #include "EllicArenaWidgets.h"
 #include "EllicArenaActors.h"
 #include "EllicArenaStyle.h"
+#include "EllicBossVisuals.h"
+#include "EllicBossWidgets.h"
 #include "Components/WidgetComponent.h"
 #include "Components/WidgetInteractionComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -68,6 +70,8 @@ void AEllicArenaPlayerController::BeginPlay()
 	if (IsLocalController() && !IsServerHostController())
 	{
 		FParse::Value(FCommandLine::Get(), TEXT("EllicAutoSide="), AutoSide);
+		bAutoFireTest = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoFireTest"));
+		bFakeCabinTest = FParse::Param(FCommandLine::Get(), TEXT("EllicFakeCabin"));
 		bAutoRealShoot = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoRealShoot"));
 		bAutoWalkTest = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoWalkTest"));
 		double CX = 0.0, CY = 0.0;
@@ -598,6 +602,14 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 	{
 		return;
 	}
+	if (bFakeCabinTest)
+	{
+		// Desktop test without a headset: put the VRPawn camera at eye height like in the HMD.
+		if (USceneComponent* FakeCam = FindPawnComponent(P, TEXT("Camera")))
+		{
+			FakeCam->SetWorldLocation(P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+	}
 	auto FindRightController = [this, P]() -> USceneComponent*
 	{
 		if (USceneComponent* C = FindPawnComponentExact(P, TEXT("MotionControllerRightGrip")))
@@ -622,12 +634,19 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		{
 			return;
 		}
-		const FVector EyeLoc = CameraComp->GetComponentLocation();
-		const FTransform RightT = RightComp->GetComponentTransform();
+		FVector EyeLoc = CameraComp->GetComponentLocation();
+		FTransform RightT = RightComp->GetComponentTransform();
 		// Wait until both the headset and right-controller poses are valid (not at the floor origin).
 		if (EyeLoc.Z < P->GetActorLocation().Z + 40.0f || RightT.GetLocation().Z < P->GetActorLocation().Z + 10.0f)
 		{
-			return;
+			if (!bFakeCabinTest)
+			{
+				return;
+			}
+			// Отладочный режим на ПК без шлема (-EllicFakeCabin): фиксированные позы головы/правого контроллера.
+			const float CamYaw = CameraComp->GetComponentRotation().Yaw;
+			EyeLoc = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
+			RightT = FTransform(FRotator(0.0f, CamYaw, 0.0f), EyeLoc + FVector(32.0f, 26.0f, -22.0f));
 		}
 		CabinMatFrame = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.10f, 0.15f, 0.24f, 1.0f));
 		CabinMatPanel = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.025f, 0.04f, 0.065f, 1.0f));
@@ -637,17 +656,27 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		UMaterialInstanceDynamic* MatAccent = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.95f, 0.48f, 0.08f, 1.0f));
 		UMaterialInstanceDynamic* MatRed = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.10f, 0.08f, 1.0f));
 
+		const float HX = 70.0f;
+		const float HY = 85.0f;
+		const float TopZ = 67.0f;
+		const float BotZ = -67.0f;
+		UMaterialInstanceDynamic* MatSteel = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.22f, 0.30f, 0.44f, 1.0f));
+		UMaterialInstanceDynamic* MatLight = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.65f, 0.82f, 1.0f, 1.0f));
+		UMaterialInstanceDynamic* MatDimCyan = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.03f, 0.16f, 0.24f, 1.0f));
+		UMaterialInstanceDynamic* MatDark = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.015f, 0.025f, 0.045f, 1.0f));
+
 		CabinRoot = NewObject<USceneComponent>(P, TEXT("EllicCabinRoot"));
 		CabinRoot->SetupAttachment(P->GetRootComponent());
 		CabinRoot->RegisterComponent();
 		CabinParts.Reset();
 
-		auto AddBox = [this, P](const FVector& Loc, const FVector& SizeCm, UMaterialInstanceDynamic* Mat) -> UStaticMeshComponent*
+		auto AddMesh = [this, P](UStaticMesh* Mesh, const FVector& Loc, const FRotator& Rot, const FVector& SizeCm, UMaterialInstanceDynamic* Mat) -> UStaticMeshComponent*
 		{
 			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(P);
 			C->SetupAttachment(CabinRoot);
-			C->SetStaticMesh(EllicArenaStyle::CubeMesh());
+			C->SetStaticMesh(Mesh);
 			C->SetRelativeLocation(Loc);
+			C->SetRelativeRotation(Rot);
 			C->SetRelativeScale3D(SizeCm / 100.0f);
 			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			C->SetGenerateOverlapEvents(false);
@@ -661,58 +690,87 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 			CabinParts.Add(C);
 			return C;
 		};
+		auto AddBox = [this, &AddMesh](const FVector& Loc, const FVector& SizeCm, UMaterialInstanceDynamic* Mat) -> UStaticMeshComponent*
+		{
+			return AddMesh(EllicArenaStyle::CubeMesh(), Loc, FRotator::ZeroRotator, SizeCm, Mat);
+		};
+		auto AddCyl = [this, &AddMesh](const FVector& Loc, const FRotator& Rot, const FVector& SizeCm, UMaterialInstanceDynamic* Mat) -> UStaticMeshComponent*
+		{
+			return AddMesh(EllicArenaStyle::CylinderMesh(), Loc, Rot, SizeCm, Mat);
+		};
+		auto AddSphere = [this, &AddMesh](const FVector& Loc, const FVector& SizeCm, UMaterialInstanceDynamic* Mat) -> UStaticMeshComponent*
+		{
+			return AddMesh(EllicArenaStyle::SphereMesh(), Loc, FRotator::ZeroRotator, SizeCm, Mat);
+		};
 
-		const float HX = 70.0f;
-		const float HY = 85.0f;
-		const float TopZ = 67.0f;
-		const float BotZ = -67.0f;
-		// Cage frame.
+		// ?????? ??????: ?????? ??????, ??????????? ????, ????????? ???????.
 		for (int32 sx = -1; sx <= 1; sx += 2)
 		{
 			for (int32 sy = -1; sy <= 1; sy += 2)
 			{
 				AddBox(FVector(sx * HX, sy * HY, 0.0f), FVector(6.0f, 6.0f, 140.0f), CabinMatFrame);
+				AddBox(FVector(sx * (HX - 4.0f), sy * HY, 0.0f), FVector(2.5f, 3.0f, 118.0f), MatSteel);
+				AddSphere(FVector(sx * HX, sy * HY, TopZ), FVector(9.0f), MatSteel);
+				AddSphere(FVector(sx * HX, sy * HY, BotZ), FVector(9.0f), MatSteel);
+				AddSphere(FVector(sx * HX, sy * HY, TopZ), FVector(4.5f), sx == 1 ? MatLight : CabinMatCyan.Get());
 			}
 			AddBox(FVector(sx * HX, 0.0f, TopZ), FVector(6.0f, HY * 2.0f + 6.0f, 6.0f), CabinMatFrame);
 			AddBox(FVector(sx * HX, 0.0f, BotZ), FVector(6.0f, HY * 2.0f + 6.0f, 6.0f), CabinMatFrame);
+			AddBox(FVector(sx * (HX - 5.0f), 0.0f, TopZ + 3.5f), FVector(2.5f, HY * 2.0f - 18.0f, 2.5f), MatAccent);
 		}
 		for (int32 sy = -1; sy <= 1; sy += 2)
 		{
 			AddBox(FVector(0.0f, sy * HY, TopZ), FVector(HX * 2.0f + 6.0f, 6.0f, 6.0f), CabinMatFrame);
 			AddBox(FVector(0.0f, sy * HY, BotZ), FVector(HX * 2.0f + 6.0f, 6.0f, 6.0f), CabinMatFrame);
+			AddBox(FVector(-HX - 2.0f, sy * (HY - 6.0f), 30.0f), FVector(5.0f, 4.0f, 82.0f), MatAccent);
+			AddBox(FVector(18.0f, sy * (HY - 3.0f), 26.0f), FVector(74.0f, 3.0f, 4.0f), sy < 0 ? CabinMatCyan.Get() : CabinMatAmber.Get());
 		}
-		AddBox(FVector(-HX - 2.0f, 0.0f, 30.0f), FVector(5.0f, HY * 2.0f - 8.0f, 4.0f), MatAccent);
-		// Front dashboard below eye level with glowing screens and indicator lights.
-		AddBox(FVector(HX - 8.0f, 0.0f, -45.0f), FVector(8.0f, 150.0f, 34.0f), CabinMatPanel);
-		AddBox(FVector(HX - 13.0f, 0.0f, -27.0f), FVector(10.0f, 154.0f, 4.0f), MatAccent);
-		AddBox(FVector(HX - 13.0f, -48.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatCyan);
-		AddBox(FVector(HX - 13.0f, 0.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatGreen);
-		AddBox(FVector(HX - 13.0f, 48.0f, -43.0f), FVector(2.0f, 38.0f, 20.0f), CabinMatAmber);
+
+		// Front dashboard: raised into the forward view, slightly forward of the cage so it reads as an instrument panel.
+		AddBox(FVector(HX + 1.0f, 0.0f, -23.0f), FVector(8.0f, 140.0f, 28.0f), CabinMatPanel);
+		AddBox(FVector(HX - 2.0f, 0.0f, -7.5f), FVector(12.0f, 144.0f, 4.5f), MatSteel);
+		AddBox(FVector(HX - 3.5f, 0.0f, -5.0f), FVector(10.0f, 136.0f, 2.0f), MatAccent);
+		AddBox(FVector(HX - 1.0f, 0.0f, -38.5f), FVector(8.0f, 136.0f, 3.0f), MatDark);
+		// Bezel and screen plate behind the HUD widget (the widget itself is attached to CabinRoot just in front).
+		AddBox(FVector(HX - 3.0f, 0.0f, -20.5f), FVector(3.0f, 74.0f, 23.0f), MatSteel);
+		AddBox(FVector(HX - 4.6f, 0.0f, -20.5f), FVector(1.2f, 70.0f, 20.5f), MatDimCyan);
+
+		// Round side gauges (cylinders with axis along X towards the pilot).
+		for (int32 sy = -1; sy <= 1; sy += 2)
+		{
+			AddCyl(FVector(HX - 4.4f, sy * 49.0f, -20.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(16.0f, 16.0f, 3.0f), MatSteel);
+			AddCyl(FVector(HX - 5.6f, sy * 49.0f, -20.0f), FRotator(90.0f, 0.0f, 0.0f), FVector(11.0f, 11.0f, 2.0f), MatDark);
+			AddSphere(FVector(HX - 6.8f, sy * 49.0f, -20.0f), FVector(5.0f), sy < 0 ? CabinMatCyan.Get() : CabinMatAmber.Get());
+			AddBox(FVector(HX - 5.2f, sy * 43.0f, -11.5f), FVector(2.0f, 10.0f, 2.0f), sy < 0 ? CabinMatGreen.Get() : MatRed);
+		}
+		// Toggle lights on the lower lip under the screen.
 		for (int32 i = -3; i <= 3; ++i)
 		{
 			UMaterialInstanceDynamic* DotMat = CabinMatAmber.Get();
-			if (i % 3 == 0)
-			{
-				DotMat = MatRed;
-			}
-			else if (i % 3 == 2)
-			{
-				DotMat = CabinMatGreen.Get();
-			}
-			AddBox(FVector(HX - 13.0f, static_cast<float>(i) * 17.0f, -31.0f), FVector(2.0f, 5.0f, 5.0f), DotMat);
+			if (i % 3 == 0) DotMat = MatRed;
+			else if (i % 3 == 2) DotMat = CabinMatGreen.Get();
+			AddBox(FVector(HX - 5.4f, static_cast<float>(i) * 10.5f, -36.2f), FVector(2.2f, 4.4f, 4.4f), DotMat);
 		}
-		// Side consoles with colored strips.
-		for (int32 sy = -1; sy <= 1; sy += 2)
+
+		// Cockpit HUD widget attached to the dashboard (armor, hull, ammo, objective, score); Boss mode only.
+		BossCabinHud = CreateWidget<UEllicBossCabinWidget>(this, UEllicBossCabinWidget::StaticClass());
+		if (BossCabinHud)
 		{
-			UMaterialInstanceDynamic* StripMat = (sy < 0) ? CabinMatCyan.Get() : CabinMatAmber.Get();
-			AddBox(FVector(0.0f, sy * (HY - 9.0f), -34.0f), FVector(104.0f, 10.0f, 14.0f), CabinMatFrame);
-			AddBox(FVector(0.0f, sy * (HY - 15.0f), -34.0f), FVector(74.0f, 2.0f, 4.0f), StripMat);
+			BossCabinHudComp = NewObject<UWidgetComponent>(P, TEXT("EllicBossCabinHudComp"));
+			BossCabinHudComp->SetupAttachment(CabinRoot);
+			BossCabinHudComp->RegisterComponent();
+			BossCabinHudComp->SetWidgetSpace(EWidgetSpace::World);
+			BossCabinHudComp->SetDrawSize(FVector2D(900.0f, 285.0f));
+			BossCabinHudComp->SetBlendMode(EWidgetBlendMode::Transparent);
+			BossCabinHudComp->SetBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
+			BossCabinHudComp->SetTwoSided(true);
+			BossCabinHudComp->SetRelativeLocationAndRotation(FVector(HX - 5.8f, 0.0f, -20.5f), FRotator(0.0f, 180.0f, 0.0f));
+			BossCabinHudComp->SetRelativeScale3D(FVector(0.066f));
+			BossCabinHudComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			BossCabinHudComp->SetCastShadow(false);
+			BossCabinHudComp->SetWidget(BossCabinHud);
+			BossCabinHudComp->SetVisibility(false, true);
 		}
-		// Overhead status lights.
-		AddBox(FVector(36.0f, 0.0f, TopZ - 4.0f), FVector(36.0f, 84.0f, 4.0f), CabinMatPanel);
-		AddBox(FVector(32.0f, -22.0f, TopZ - 7.0f), FVector(4.0f, 10.0f, 3.0f), CabinMatGreen);
-		AddBox(FVector(32.0f, 0.0f, TopZ - 7.0f), FVector(4.0f, 10.0f, 3.0f), CabinMatAmber);
-		AddBox(FVector(32.0f, 22.0f, TopZ - 7.0f), FVector(4.0f, 10.0f, 3.0f), MatRed);
 
 		// Capture the offset relative to the right controller. Cabin origin = eye level at creation;
 		// afterwards only the right controller transform drives it, so turning the head does not move it.
@@ -724,10 +782,58 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 	}
 	if (bCabinCreated && CabinRoot && RightComp)
 	{
-		const FTransform RightT = RightComp->GetComponentTransform();
-		const FVector Loc = RightT.TransformPosition(CabinOffsetInRightController);
+		FTransform RightT = RightComp->GetComponentTransform();
+		if (bFakeCabinTest)
+		{
+			USceneComponent* CameraCompNow = FindPawnComponent(P, TEXT("Camera"));
+			const float CamYaw = CameraCompNow ? CameraCompNow->GetComponentRotation().Yaw : 0.0f;
+			const FVector FakeEye = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
+			RightT = FTransform(FRotator(0.0f, CamYaw, 0.0f), FakeEye + FVector(32.0f, 26.0f, -22.0f));
+		}
 		const float Yaw = RightT.Rotator().Yaw + CabinYawOffset;
+		// Cabin 10 cm left of the pilot so the dashboard/HUD sit slightly left of the view axis.
+		const FVector RightVec = FRotationMatrix(FRotator(0.0f, Yaw, 0.0f)).GetScaledAxis(EAxis::Y);
+		const FVector Loc = RightT.TransformPosition(CabinOffsetInRightController) - RightVec * 10.0f;
 		CabinRoot->SetWorldLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+	}
+}
+
+void AEllicArenaPlayerController::UpdateBossCabinHud(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds)
+{
+	if (!GS || !GS->bBossMode)
+	{
+		if (BossCabinHudComp)
+		{
+			BossCabinHudComp->SetVisibility(false, true);
+		}
+		return;
+	}
+	if (!BossCabinHudComp || !BossCabinHud)
+	{
+		return;
+	}
+	if (!CachedBossVisuals.IsValid())
+	{
+		if (UWorld* World = GetWorld())
+		{
+			for (TActorIterator<AEllicBossVisuals> It(World); It; ++It)
+			{
+				CachedBossVisuals = *It;
+				break;
+			}
+		}
+	}
+	BossCabinHudComp->SetVisibility(true, true);
+	BossHudTimer -= DeltaSeconds;
+	if (BossHudTimer <= 0.0f)
+	{
+		BossHudTimer = 0.1f;
+		FBossCabinState St;
+		if (AEllicBossVisuals* Vis = CachedBossVisuals.Get())
+		{
+			St = Vis->GetCabinState();
+		}
+		BossCabinHud->RefreshCabin(St);
 	}
 }
 
@@ -767,6 +873,14 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	// В Boss-режиме старый робот-аватар меньше (0.72 от 1.4 м); в старой арене — обычный масштаб.
 	SetBossRobotScale(GS->bBossMode ? 0.72f : 1.0f);
 
+	// Client must look through its own VRPawn CameraComponent; otherwise on a remote client the
+	// PlayerCameraManager can stay without a ViewTarget and render the world from (0,0,0).
+	if (IsLocalController() && !HasAuthority() && GetViewTarget() != P)
+	{
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: client view target -> pawn %s (was %s)"), *P->GetName(), GetViewTarget() ? *GetViewTarget()->GetName() : TEXT("null"));
+		SetViewTargetWithBlend(P, 0.0f);
+	}
+
 	// The legacy VRPawn widget is hidden and replaced by the arena UI. Keep its collision off:
 	// it sits just in front of the camera and can otherwise steal the left-hand interaction ray.
 	if (OldVrWidgetComp)
@@ -780,6 +894,7 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 
 	const bool bPlaying = (GS->Phase == EEllicArenaPhase::Playing);
 	UpdateLocalCabin(P);
+	UpdateBossCabinHud(P, GS, DeltaSeconds);
 	if (!bPawnInputInitialized)
 	{
 		P->DisableInput(this);
@@ -790,13 +905,13 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	{
 		if (bPlaying && !bBossPilotLocal)
 		{
+			// Ввод VRPawn нужен для перемещения/телепорта шлема; огонь в Boss-режиме идёт
+			// через ServerSetBossFireHeld (курок читает контроллер), патроны/урон считает HTML-сервер.
 			P->EnableInput(this);
 			bPawnInputEnabled = true;
 		}
 		else
 		{
-			// В Boss-режиме старым VR-игроком управляет AEllicBossGameMode (W/S/A/D + ЛКМ/Пробел),
-			// поэтому штатный ввод VRPawn не включаем.
 			P->DisableInput(this);
 			bPawnInputEnabled = false;
 		}
@@ -877,8 +992,17 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 			UE_LOG(LogTemp, Warning, TEXT("EllicArena walk-test start: AMMO=%d"), ReadLocalAmmo(P));
 		}
 		AutoWalkPhase += DeltaSeconds;
-		const float Offset = FMath::Sin(AutoWalkPhase * 1.1f) * 260.0f;
-		P->SetActorLocation(AutoWalkBase + FVector(Offset, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		if (bAutoFireTest)
+		{
+			// ????-???? ????: ????????? ???? ?????? ?????? (???????? ???? ? ?????? ????????? ?????),
+			// ??? ???? ??????? ????? ?? ?????? ?? ??????, ????? ????-?????? ??????? ? ?????????.
+			P->SetActorLocation(AutoWalkBase + FVector(FMath::Cos(AutoWalkPhase * 3.2f) * 40.0f, FMath::Sin(AutoWalkPhase * 3.2f) * 40.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		else
+		{
+			const float Offset = FMath::Sin(AutoWalkPhase * 1.1f) * 260.0f;
+			P->SetActorLocation(AutoWalkBase + FVector(Offset, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
 		AutoWalkLogTimer += DeltaSeconds;
 		if (AutoWalkLogTimer >= 1.0f)
 		{
@@ -895,8 +1019,8 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	}
 	if (HudWidgetComp)
 	{
-		// The HUD bar is only shown during the running match; lobby/result use the context menu panel.
-		HudWidgetComp->SetVisibility(bPlaying, true);
+		// Старый HUD (время/старый счёт) — только в старой арене; в Boss-режиме все показания в кабине.
+		HudWidgetComp->SetVisibility(bPlaying && !GS->bBossMode, true);
 	}
 
 	if (MenuWidgetComp)
@@ -933,9 +1057,35 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		}
 		if (AimSourceForSync && HandSourceForSync && HeadSourceForSync)
 		{
+			FVector SentHeadLoc = HeadSourceForSync->GetComponentLocation();
+			FRotator SentHeadRot = HeadSourceForSync->GetComponentRotation();
+			if (bAutoFireTest && GS->bBossMode)
+			{
+				// ????-????: ?????? ?????? ??????? ? ?????????? ?????? ???????? (?????????? ????????? ?????????????).
+				SentHeadLoc = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
+				float BestYaw = SentHeadRot.Yaw;
+				float BestDistSq = TNumericLimits<float>::Max();
+				if (AEllicBossVisuals* Vis = CachedBossVisuals.Get())
+				{
+					const FVector Center = GS->ArenaCenter;
+					for (const FBossHunterVis& H : Vis->GetHunters())
+					{
+						if (!H.bAlive) continue;
+						const FVector Target(Center.X + H.Rel.X, Center.Y + H.Rel.Y, SentHeadLoc.Z);
+						const float D2 = FVector::DistSquared2D(SentHeadLoc, Target);
+						if (D2 < BestDistSq)
+						{
+							BestDistSq = D2;
+							const FVector D = Target - SentHeadLoc;
+							BestYaw = FMath::RadiansToDegrees(FMath::Atan2(D.Y, D.X));
+						}
+					}
+				}
+				SentHeadRot = FRotator(0.0f, BestYaw, 0.0f);
+			}
 			ServerUpdateLeftPose(HandSourceForSync->GetComponentLocation(), HandSourceForSync->GetComponentRotation(),
 				AimSourceForSync->GetComponentLocation(), AimSourceForSync->GetForwardVector(),
-				HeadSourceForSync->GetComponentLocation(), HeadSourceForSync->GetComponentRotation());
+				SentHeadLoc, SentHeadRot);
 		}
 	}
 
@@ -954,6 +1104,22 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 			if (OtherPawn == P)
 			{
 				ConfigureVRPawnAvatar(OtherPawn, true);
+				if (GS && GS->bBossMode)
+				{
+					// ? Boss-?????? ????? ????? ? ??????: ?????? ????????? ???? VRPawn (??????/???? ? ??????)
+					// ????????? ????? ? ?? ????? ? ?? ????? ?????? ??????????? ??? ??????.
+					for (UActorComponent* LocalComp : OtherPawn->GetComponents())
+					{
+						UStaticMeshComponent* LocalMesh = Cast<UStaticMeshComponent>(LocalComp);
+						if (!LocalMesh) continue;
+						const FString LocalName = LocalMesh->GetName();
+						if (LocalName.Equals(TEXT("HeadMountedDisplayMesh")) || LocalName.Equals(TEXT("HandLeft")) || LocalName.Equals(TEXT("HandRight")))
+						{
+							LocalMesh->SetVisibility(false, true);
+							LocalMesh->SetHiddenInGame(true);
+						}
+					}
+				}
 				continue;
 			}
 			ConfigureVRPawnAvatar(OtherPawn, false);
@@ -986,7 +1152,18 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	UpdateLocalLaser(GunStart, GunDir, bPlaying);
 
 	const bool bCanCalibrate = (GS->Phase == EEllicArenaPhase::WaitingForPlayers || GS->Phase == EEllicArenaPhase::SideSelect);
-	const bool bLeftDown = IsLeftTriggerDown();
+	if (bPlaying)
+	{
+		AutoFireElapsed += DeltaSeconds;
+	}
+	else
+	{
+		AutoFireElapsed = 0.0f;
+	}
+	// Авто-тест огня: циклически нажимает/отпускает курок раз в ~2.2 с, чтобы сервер видел
+	// новое нажатие после остановки/старта (правило «огонь только при движении»).
+	const bool bAutoFireNow = bAutoFireTest && bPlaying && FMath::Fmod(AutoFireElapsed, 2.2f) > 0.9f;
+	const bool bLeftDown = IsLeftTriggerDown() || bAutoFireNow;
 	// Режим «Босс»: непрерывный огонь пилота (курок зажат) уходит на сервер для HTML-босса.
 	BossFireSyncTimer += DeltaSeconds;
 	if (bLeftDown != bLastBossFireSent || BossFireSyncTimer >= 0.25f)
@@ -1098,19 +1275,23 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		}
 		else if (bPlaying)
 		{
-			// Left controller only: trigger fires during the match (right controller is strapped to ELLIC).
-			const int32 Ammo = ReadLocalAmmo(P);
-			if (Ammo > 0)
+			if (!GS->bBossMode)
 			{
-				SetLocalAmmo(P, Ammo - 1);
-				// Fire along the gun (same transform the VRPawn blueprint uses for ServerFire).
-				ServerEllicFire(GunStart, GunDir);
-				UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger FIRE ammo %d -> %d"), Ammo, Ammo - 1);
+				// Старая арена: курок стреляет старым снарядом (свой магазин).
+				const int32 Ammo = ReadLocalAmmo(P);
+				if (Ammo > 0)
+				{
+					SetLocalAmmo(P, Ammo - 1);
+					ServerEllicFire(GunStart, GunDir);
+					UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger FIRE ammo %d -> %d"), Ammo, Ammo - 1);
+				}
+				else
+				{
+					UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger FIRE ignored - no ammo"));
+				}
 			}
-			else
-			{
-				UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger FIRE ignored - no ammo"));
-			}
+			// В Boss-режиме огонь уже отправлен через ServerSetBossFireHeld: стреляет HTML-сервер,
+			// расход патронов (лимит магазина) и урон охотникам считает он же.
 		}
 	}
 	else if (!bLeftDown && bPrevLeftTrigger)

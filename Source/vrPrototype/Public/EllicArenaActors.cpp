@@ -862,6 +862,9 @@ void AEllicArenaVisuals::BeginPlay()
 	Super::BeginPlay();
 	EnsureMaterials();
 	BuildArena(EllicArenaConst::DefaultCenter());
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: local arena visuals built (netmode=%d center=%.0f,%.0f,%.0f ring=%d)"),
+		static_cast<int32>(GetNetMode()), EllicArenaConst::DefaultCenter().X, EllicArenaConst::DefaultCenter().Y, EllicArenaConst::DefaultCenter().Z,
+		RingISM ? RingISM->GetInstanceCount() : -1);
 }
 
 void AEllicArenaVisuals::BuildRing(UInstancedStaticMeshComponent* ISM, const FVector& Center, float Radius, int32 Segments, float Width, float HeightZ)
