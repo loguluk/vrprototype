@@ -250,6 +250,13 @@
         <label>Пароль <input id="cfgWifiPass" style="width:150px"></label>
         <label>Защита <select id="cfgWifiSec"><option>WPA</option><option>WEP</option><option value="nopass">nopass</option></select></label>
         <div class="small muted" id="opNetInfo"></div>
+        <div class="opBtnRow">
+          <button id="opHotspotStart" class="primary">Создать сеть на ПК</button>
+          <button id="opHotspotStop" class="warn">Остановить сеть ПК</button>
+          <button id="opNetRefresh" class="blue">Обновить адрес/QR</button>
+        </div>
+        <div class="small" id="opHotspotInfo"></div>
+        <div class="small muted">HTML сам Wi-Fi не создаёт: кнопка «Создать сеть на ПК» включает точку доступа Windows с SSID и паролем из полей выше (пароль 8–63 символа). Если ПК не раздаёт — включите точку доступа на телефоне, подключите к ней ПК, впишите SSID и пароль телефона в поля Wi-Fi и нажмите «Обновить адрес/QR».</div>
         <div class="opBtnRow"><button id="opCheckPage" class="blue">Проверить страницу</button><span id="opPageCheck" class="small muted"></span></div>
         <div class="small muted">Порт меняется только при запуске: <code>server.py --port N</code></div>
       </div>
@@ -317,6 +324,9 @@
     $('cfgWifiSsid').addEventListener('change', () => opAction({ type: 'set_config', config: { wifi_ssid: $('cfgWifiSsid').value } }));
     $('cfgWifiPass').addEventListener('change', () => opAction({ type: 'set_config', config: { wifi_password: $('cfgWifiPass').value } }));
     $('cfgWifiSec').addEventListener('change', () => opAction({ type: 'set_config', config: { wifi_security: $('cfgWifiSec').value } }));
+    $('opHotspotStart').addEventListener('click', () => opAction({ type: 'hotspot_start' }));
+    $('opHotspotStop').addEventListener('click', () => opAction({ type: 'hotspot_stop' }));
+    $('opNetRefresh').addEventListener('click', async () => { await opAction({ type: 'refresh_network' }); poll(); });
     $('opCheckPage').addEventListener('click', async () => {
       $('opPageCheck').textContent = 'Проверка…';
       try { const r = await fetch(state.op.network.game_url.replace(/\/play$/, '/play'), { cache: 'no-store' }); $('opPageCheck').textContent = r.ok ? 'OK: страница доступна по сетевому адресу' : ('HTTP ' + r.status); }
@@ -402,6 +412,25 @@
     if (ro) ro.checked = !!state.roles_open;
     const ni = $('opNetInfo');
     if (ni) ni.innerHTML = `Текущий адрес: <b>${B.esc(net.address)}:${net.port}</b> · страница: <b>${B.esc(net.game_url)}</b>`;
+    const hs = net.hotspot || {};
+    const hsi = $('opHotspotInfo');
+    if (hsi) {
+      if (!hs.supported) {
+        hsi.innerHTML = '<span class="chip hunters">Точка доступа на ПК недоступна</span> <span class="small muted">Используйте точку доступа телефона (SSID/пароль телефона в полях выше).</span>';
+      } else if (hs.active) {
+        let txt = `<span class="chip crew">Сеть на ПК включена</span> <b>${B.esc(hs.ssid || cfg.wifi_ssid)}</b>`;
+        if (hs.ip) txt += ` · <b>${B.esc(hs.ip)}</b>`;
+        if (hs.clients) txt += ` · клиентов: ${hs.clients}`;
+        if (hs.needs_restart) txt += ' · <span style="color:#fde68a">SSID/пароль изменены — нажмите «Создать сеть на ПК» для перезапуска</span>';
+        if (hs.error) txt += ` · <span style="color:#fca5a5">${B.esc(hs.error)}</span>`;
+        hsi.innerHTML = txt;
+      } else {
+        hsi.innerHTML = '<span class="chip hunters">Сеть на ПК выключена</span>' + (hs.error ? ` · <span style="color:#fca5a5">${B.esc(hs.error)}</span>` : '') + (hs.message ? ` · <span class="small muted">${B.esc(hs.message)}</span>` : '');
+      }
+    }
+    const hsb = $('opHotspotStart'), hst = $('opHotspotStop');
+    if (hsb) hsb.disabled = !hs.supported || (hs.active && !hs.needs_restart);
+    if (hst) hst.disabled = !hs.supported || !hs.active;
   }
   function renderOpDynamic() {
     if (!state || !state.op) return;

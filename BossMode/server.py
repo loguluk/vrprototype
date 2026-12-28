@@ -26,6 +26,7 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.join(BASE, 'web')
 UPLOADS = os.environ.get('BOSS_UPLOADS') or os.path.join(BASE, 'uploads')
 CONFIG_PATH = os.environ.get('BOSS_CONFIG') or os.path.join(BASE, 'boss_config.json')
+HOTSPOT_SCRIPT = os.path.join(BASE, 'hotspot_windows.ps1')
 os.makedirs(WEB, exist_ok=True)
 os.makedirs(UPLOADS, exist_ok=True)
 
@@ -275,6 +276,7 @@ STATE = {
             'fire': False, 'pose_x': BOSS_START[0], 'pose_y': BOSS_START[1], 'pose_yaw': 0.0, 'pose_ts': 0.0},
     'hunter_inputs': {}, 'turret_inputs': {},
     'paused': False, 'pause_reason': '',
+    'hotspot': {'active': False, 'ssid': '', 'password': '', 'ip': '', 'clients': 0, 'message': '', 'error': ''},
 }
 OP_KEY = ''
 PORT = 8080
@@ -494,9 +496,114 @@ def _sim_allowed():
     return bool(STATE['config'].get('sim_pilot_enabled', True))
 
 # ---------------------------------------------------------------------------
-# Сеть / QR
+# Сеть / QR / точка доступа Windows
 # ---------------------------------------------------------------------------
 _iface_cache = {'t': 0.0, 'ips': []}
+
+def hotspot_supported():
+    return sys.platform == 'win32' and os.path.isfile(HOTSPOT_SCRIPT)
+
+def hotspot_error_text(code):
+    code = str(code or '')
+    mapping = {
+        'PASS_LENGTH': 'Пароль точки доступа Windows должен быть 8–63 символа',
+        'SSID_EMPTY': 'Укажите имя Wi-Fi сети',
+        'NO_ACTIVE_PROFILE': 'На ПК нет активного сетевого подключения: подключите Wi-Fi/Ethernet или раздайте сеть с телефона',
+        'DisabledByHardware': 'Wi-Fi адаптер ПК не поддерживает точку доступа — раздайте сеть с телефона',
+        'DisabledByGroupPolicy': 'Создание точки доступа запрещено политикой Windows — раздайте сеть с телефона',
+        'DisabledByOperator': 'Точка доступа отключена оператором или драйвером',
+        'UnknownFailure': 'Windows не смогла включить точку доступа (проверьте драйвер Wi-Fi)',
+        'ClientAssociationLimitReached': 'Достигнут лимит клиентов точки доступа',
+    }
+    for k, v in mapping.items():
+        if k in code:
+            return v + ((' (' + code + ')') if code != k else '')
+    return code or 'Не удалось выполнить операцию с точкой доступа'
+
+def run_hotspot_script(action, ssid='', password=''):
+    if not hotspot_supported():
+        return {'ok': False, 'error': 'Точка доступа на ПК доступна только в Windows (нужен hotspot_windows.ps1)'}
+    exe = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    if not os.path.isfile(exe):
+        exe = 'powershell'
+    args = [exe, '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', HOTSPOT_SCRIPT,
+            '-Action', action, '-Ssid', ssid or '', '-Pass', password or '']
+    flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if sys.platform == 'win32' else 0
+    try:
+        r = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=25, creationflags=flags)
+    except subprocess.TimeoutExpired:
+        return {'ok': False, 'error': 'Точка доступа Windows не ответила за 25 с'}
+    except Exception as e:
+        return {'ok': False, 'error': str(e)}
+    kv = {}
+    for line in ((r.stdout or '') + '\n' + (r.stderr or '')).splitlines():
+        line = line.strip()
+        if '=' in line:
+            k, v = line.split('=', 1)
+            kv[k.strip()] = v.strip()
+    if r.returncode != 0 or kv.get('ERR'):
+        err = kv.get('ERR') or kv.get('MSG') or ('код выхода %s' % r.returncode)
+        return {'ok': False, 'error': hotspot_error_text(err), 'kv': kv}
+    return {'ok': True, 'kv': kv}
+
+def hotspot_public():
+    hs = STATE.get('hotspot') or {}
+    cfg = STATE['config']
+    active = bool(hs.get('active'))
+    return {
+        'supported': hotspot_supported(),
+        'active': active,
+        'ssid': hs.get('ssid') or cfg.get('wifi_ssid', ''),
+        'ip': hs.get('ip', ''),
+        'clients': int(hs.get('clients') or 0),
+        'message': hs.get('message', ''),
+        'error': hs.get('error', ''),
+        'needs_restart': bool(active and (hs.get('ssid', '') != cfg.get('wifi_ssid', '') or hs.get('password', '') != cfg.get('wifi_password', ''))),
+    }
+
+def hotspot_command(action, ssid='', password=''):
+    global PRIMARY_IP
+    res = run_hotspot_script(action, ssid, password)
+    hs = STATE.setdefault('hotspot', {})
+    if res.get('kv') is not None:
+        kv = res['kv']
+        state_s = kv.get('STATE', '')
+        if state_s:
+            hs['active'] = (state_s == 'On')
+            if not hs['active']:
+                hs['ssid'] = ''; hs['password'] = ''; hs['ip'] = ''; hs['clients'] = 0
+        if kv.get('SSID') is not None and kv.get('STATE') == 'On':
+            hs['ssid'] = kv.get('SSID', '')
+            hs['password'] = kv.get('PASS', '')
+        if 'IP' in kv:
+            hs['ip'] = kv.get('IP', '')
+        if 'CLIENTS' in kv:
+            try: hs['clients'] = int(kv.get('CLIENTS') or 0)
+            except Exception: pass
+        if kv.get('MSG'):
+            hs['message'] = kv['MSG']
+    if res.get('ok'):
+        hs['error'] = ''
+        kv = res.get('kv', {})
+        if action == 'start':
+            hs['active'] = True
+            hs['ssid'] = kv.get('SSID') or ssid
+            hs['password'] = kv.get('PASS') or password
+            hs['ip'] = kv.get('IP', '') or hs.get('ip', '')
+            hs['message'] = 'Точка доступа включена: ' + hs['ssid'] + ((' · ' + hs['ip']) if hs.get('ip') else '')
+        elif action == 'stop':
+            hs['active'] = False
+            hs['ssid'] = ''; hs['password'] = ''; hs['ip'] = ''; hs['clients'] = 0
+            hs['message'] = 'Точка доступа на ПК остановлена'
+        _iface_cache['t'] = 0.0
+        try: PRIMARY_IP = primary_ip()
+        except Exception: pass
+        return True, ''
+    err = res.get('error') or 'Ошибка точки доступа'
+    hs['error'] = err
+    hs['message'] = err
+    return False, err
+
 def list_interfaces():
     # ipconfig — небыстрый внешний процесс; кэшируем на 10 с, чтобы 20-Гц мост из Unreal
     # и опрос /api/hall не запускали его на каждый запрос.
@@ -528,6 +635,12 @@ def list_interfaces():
             s.close()
     except Exception:
         pass
+    try:
+        hs = STATE.get('hotspot') or {}
+        if hs.get('active') and hs.get('ip'):
+            add_ip(hs['ip'])
+    except Exception:
+        pass
     _iface_cache['t'] = now
     _iface_cache['ips'] = list(ips)
     return ips
@@ -551,7 +664,11 @@ def current_address():
     a = (STATE['config'].get('advertise_address') or '').strip()
     if a and not a.startswith(('127.', '0.0.0.0')) and a.lower() != 'localhost':
         return a
-    return PRIMARY_IP
+    hs = STATE.get('hotspot') or {}
+    if hs.get('active') and hs.get('ip') and not str(hs.get('ip')).startswith('127.'):
+        return hs['ip']
+    # Живой адрес ПК (не кэш со старта): при переходе на точку доступа телефона IP меняется.
+    return primary_ip()
 
 def wifi_qr_text():
     cfg = STATE['config']
@@ -1639,10 +1756,13 @@ def building_state(viewer_pid=None, op=False):
         'me': me,
     }
     if op:
+        hs_pub = hotspot_public()
+        auto_ip = hs_pub.get('ip') if hs_pub.get('active') and hs_pub.get('ip') else primary_ip()
         addr = current_address()
         state['op'] = {
             'config': STATE['config'], 'preview': preview_health(active_machine()),
-            'network': {'address': addr, 'port': PORT, 'primary_ip': PRIMARY_IP, 'interfaces': list_interfaces(),
+            'network': {'address': addr, 'port': PORT, 'primary_ip': auto_ip, 'interfaces': list_interfaces(),
+                        'hotspot': hs_pub,
                         'game_url': game_url(), 'wifi_qr': wifi_qr_text(),
                         'wifi_qr_url': '/qr.svg?d=' + urllib.parse.quote(wifi_qr_text(), safe=''),
                         'game_qr_url': '/qr.svg?d=' + urllib.parse.quote(game_url(), safe='')},
@@ -1813,8 +1933,28 @@ def player_action(pid, data):
 # Действия оператора
 # ---------------------------------------------------------------------------
 def operator_action(data):
+    global PRIMARY_IP
     now = now_t()
     typ = data.get('type')
+    if typ == 'hotspot_start':
+        cfg = STATE['config']
+        ssid = cfg.get('wifi_ssid', '')
+        pw = cfg.get('wifi_password', '')
+        if cfg.get('wifi_security') == 'nopass':
+            return False, 'Точка доступа Windows требует пароль WPA2 (8–63 символа). Задайте пароль или раздайте сеть с телефона.'
+        ok, err = hotspot_command('start', ssid, pw)
+        if ok:
+            add_event('Сеть Wi-Fi на ПК включена: %s' % ssid, 'start')
+        return ok, err
+    if typ == 'hotspot_stop':
+        ok, err = hotspot_command('stop')
+        if ok:
+            add_event('Сеть Wi-Fi на ПК остановлена', 'warn')
+        return ok, err
+    if typ == 'refresh_network':
+        _iface_cache['t'] = 0.0
+        PRIMARY_IP = primary_ip()
+        return True, ''
     if typ == 'set_config':
         cfg_in = data.get('config') or {}
         if 'sim_pilot_enabled' in cfg_in and _active_phase() and bool(cfg_in.get('sim_pilot_enabled')) != bool(STATE['config'].get('sim_pilot_enabled', True)):
@@ -2277,6 +2417,8 @@ def main():
     save_config()
     STATE['machines'] = [new_machine()]
     threading.Thread(target=loop_worker, daemon=True).start()
+    if hotspot_supported():
+        threading.Thread(target=lambda: hotspot_command('status'), daemon=True).start()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
     addr = current_address()

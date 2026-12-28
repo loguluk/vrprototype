@@ -610,6 +610,14 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(net['game_url'], 'http://%s:%d/play' % (net['address'], self.port))
         self.assertFalse(net['address'].startswith('127.'))
         self.assertIn('TestArena', net['wifi_qr'])
+        # Точка доступа Windows: состояние в /api/hall, обновление сети и понятная ошибка для nopass
+        self.assertIn('hotspot', net)
+        self.assertIn('supported', net['hotspot']); self.assertIn('needs_restart', net['hotspot'])
+        self.assertTrue(self.op('refresh_network')['ok'])
+        self.op('set_config', config={'wifi_security': 'nopass'})
+        r = self.op('hotspot_start')
+        self.assertFalse(r['ok']); self.assertIn('WPA2', r['error'])
+        self.op('set_config', config={'wifi_security': 'WPA'})
         # Смена адреса меняет ссылку и QR
         self.assertTrue(self.op('set_config', config={'advertise_address': '192.168.10.2'})['ok'])
         net2 = self.get_json('/api/hall')['state']['op']['network']
