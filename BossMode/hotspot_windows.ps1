@@ -58,6 +58,7 @@ try {
   function EmitState {
     Out 'STATE' ([string]$mgr.TetheringOperationalState)
     Out 'CLIENTS' ([string]$mgr.ClientCount)
+    try { Out 'MAX' ([string]$mgr.MaxClientCount) } catch {}
     try {
       $c = $mgr.GetCurrentAccessPointConfiguration()
       Out 'SSID' ([string]$c.Ssid)

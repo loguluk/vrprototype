@@ -613,6 +613,7 @@ class HttpTests(unittest.TestCase):
         # Точка доступа Windows: состояние в /api/hall, обновление сети и понятная ошибка для nopass
         self.assertIn('hotspot', net)
         self.assertIn('supported', net['hotspot']); self.assertIn('needs_restart', net['hotspot'])
+        self.assertIn('max_clients', net['hotspot'])
         self.assertTrue(self.op('refresh_network')['ok'])
         self.op('set_config', config={'wifi_security': 'nopass'})
         r = self.op('hotspot_start')

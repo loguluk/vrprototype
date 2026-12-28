@@ -276,7 +276,7 @@ STATE = {
             'fire': False, 'pose_x': BOSS_START[0], 'pose_y': BOSS_START[1], 'pose_yaw': 0.0, 'pose_ts': 0.0},
     'hunter_inputs': {}, 'turret_inputs': {},
     'paused': False, 'pause_reason': '',
-    'hotspot': {'active': False, 'ssid': '', 'password': '', 'ip': '', 'clients': 0, 'message': '', 'error': ''},
+    'hotspot': {'active': False, 'ssid': '', 'password': '', 'ip': '', 'clients': 0, 'max_clients': 0, 'message': '', 'error': ''},
 }
 OP_KEY = ''
 PORT = 8080
@@ -556,6 +556,7 @@ def hotspot_public():
         'ssid': hs.get('ssid') or cfg.get('wifi_ssid', ''),
         'ip': hs.get('ip', ''),
         'clients': int(hs.get('clients') or 0),
+        'max_clients': int(hs.get('max_clients') or 0),
         'message': hs.get('message', ''),
         'error': hs.get('error', ''),
         'needs_restart': bool(active and (hs.get('ssid', '') != cfg.get('wifi_ssid', '') or hs.get('password', '') != cfg.get('wifi_password', ''))),
@@ -579,6 +580,9 @@ def hotspot_command(action, ssid='', password=''):
             hs['ip'] = kv.get('IP', '')
         if 'CLIENTS' in kv:
             try: hs['clients'] = int(kv.get('CLIENTS') or 0)
+            except Exception: pass
+        if 'MAX' in kv:
+            try: hs['max_clients'] = int(kv.get('MAX') or 0)
             except Exception: pass
         if kv.get('MSG'):
             hs['message'] = kv['MSG']

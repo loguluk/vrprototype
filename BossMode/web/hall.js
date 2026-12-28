@@ -420,12 +420,19 @@
       } else if (hs.active) {
         let txt = `<span class="chip crew">Сеть на ПК включена</span> <b>${B.esc(hs.ssid || cfg.wifi_ssid)}</b>`;
         if (hs.ip) txt += ` · <b>${B.esc(hs.ip)}</b>`;
-        if (hs.clients) txt += ` · клиентов: ${hs.clients}`;
+        if (hs.max_clients) txt += ` · клиентов: ${hs.clients || 0}/${hs.max_clients}`;
         if (hs.needs_restart) txt += ' · <span style="color:#fde68a">SSID/пароль изменены — нажмите «Создать сеть на ПК» для перезапуска</span>';
         if (hs.error) txt += ` · <span style="color:#fca5a5">${B.esc(hs.error)}</span>`;
         hsi.innerHTML = txt;
       } else {
-        hsi.innerHTML = '<span class="chip hunters">Сеть на ПК выключена</span>' + (hs.error ? ` · <span style="color:#fca5a5">${B.esc(hs.error)}</span>` : '') + (hs.message ? ` · <span class="small muted">${B.esc(hs.message)}</span>` : '');
+        let txt = '<span class="chip hunters">Сеть на ПК выключена</span>';
+        if (hs.error) txt += ` · <span style="color:#fca5a5">${B.esc(hs.error)}</span>`;
+        else if (hs.message) txt += ` · <span class="small muted">${B.esc(hs.message)}</span>`;
+        hsi.innerHTML = txt;
+      }
+      if (hs.supported && hs.max_clients) {
+        const cap = Math.max(0, hs.max_clients - 1);
+        hsi.innerHTML += `<div class="small muted" style="margin-top:2px">Точка доступа ПК: до ${hs.max_clients} клиентов — это ${hs.max_clients} участников (1 шлем-пилот + ${cap} телефонов). Для 12 участников нужен Wi-Fi роутер/точка доступа с лимитом ≥12 или точка доступа телефона с достаточным лимитом.</div>`;
       }
     }
     const hsb = $('opHotspotStart'), hst = $('opHotspotStop');
