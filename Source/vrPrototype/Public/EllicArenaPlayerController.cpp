@@ -1160,8 +1160,8 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	{
 		AutoFireElapsed = 0.0f;
 	}
-	// Авто-тест огня: циклически нажимает/отпускает курок раз в ~2.2 с, чтобы сервер видел
-	// новое нажатие после остановки/старта (правило «огонь только при движении»).
+	// Авто-тест огня: циклически нажимает/отпускает курок раз в ~2.2 с (пауза/возобновление
+	// стрельбы для сквозной проверки; огонь разрешён и на месте, и на ходу).
 	const bool bAutoFireNow = bAutoFireTest && bPlaying && FMath::Fmod(AutoFireElapsed, 2.2f) > 0.9f;
 	const bool bLeftDown = IsLeftTriggerDown() || bAutoFireNow;
 	// Режим «Босс»: непрерывный огонь пилота (курок зажат) уходит на сервер для HTML-босса.

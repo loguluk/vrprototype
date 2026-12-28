@@ -286,11 +286,6 @@ void UEllicBossCabinWidget::RefreshCabin(const FBossCabinState& S)
 			Warn = TEXT("ПУСТО — попади по жёлтой коробке, чтобы пополнить магазин");
 			WarnCol = FLinearColor(1.0f, 0.35f, 0.3f, 1.0f);
 		}
-		else if (!S.bMoving)
-		{
-			Warn = TEXT("ОГОНЬ ТОЛЬКО ПРИ ДВИЖЕНИИ ELLIC — иди/двигайся, чтобы стрелять");
-			WarnCol = FLinearColor(1.0f, 0.65f, 0.25f, 1.0f);
-		}
 		else
 		{
 			Warn = TEXT("Огонь готов · ЛКМ/курок — выстрел, жёлтые коробки — патроны");

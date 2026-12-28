@@ -1140,8 +1140,6 @@ def weapon_mag_set(c, key, val):
 def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
     cfg = c['startup']['cfg']
     m = c['machine']
-    if not m['moving']:
-        return
     if weapon_key == 'pilot':
         mag = m['pilot_mag']; max_mag = m['pilot_max_mag']
     else:
@@ -1537,19 +1535,16 @@ def tick(dt):
     # --- орудия экипажа ---
     # пилот
     pilot_fire = bool(sim.get('fire', False)) and sim['connected']
-    if not m['moving']:
-        if pilot_fire:
-            m['pilot_need_release'] = True
-    else:
-        if m['pilot_need_release']:
-            if not pilot_fire:
-                m['pilot_need_release'] = False
-        elif pilot_fire and now - m['pilot_last_shot'] >= cfg['fire_interval']:
-            m['pilot_last_shot'] = now
-            pname = m['pilot_profile']['name'] if m['pilot_profile'] else 'Пилот'
-            crew_fire(c, 'pilot', m['pilot'], pname, m['x'], m['y'], m['yaw'])
-            if STATE['phase'] != 'playing':
-                return
+    # Fire is allowed both while standing and while moving; only pause requires a fresh press.
+    if m.get('pilot_need_release'):
+        if not pilot_fire:
+            m['pilot_need_release'] = False
+    elif pilot_fire and now - m['pilot_last_shot'] >= cfg['fire_interval']:
+        m['pilot_last_shot'] = now
+        pname = m['pilot_profile']['name'] if m['pilot_profile'] else 'Пилот'
+        crew_fire(c, 'pilot', m['pilot'], pname, m['x'], m['y'], m['yaw'])
+        if STATE['phase'] != 'playing':
+            return
     # турели
     for t in m['turrets']:
         if t.get('active', True) is False:
@@ -1565,18 +1560,14 @@ def tick(dt):
             else:
                 t['fire'] = False
         fire = bool(t.get('fire', False))
-        if not m['moving']:
-            if fire:
-                t['need_release'] = True
-        else:
-            if t.get('need_release'):
-                if not fire:
-                    t['need_release'] = False
-            elif fire and now - t.get('last_shot', -99.0) >= cfg['fire_interval']:
-                t['last_shot'] = now
-                crew_fire(c, 't%d' % t['seat'], t['pid'], prof['name'], m['x'], m['y'], t['yaw'])
-                if STATE['phase'] != 'playing':
-                    return
+        if t.get('need_release'):
+            if not fire:
+                t['need_release'] = False
+        elif fire and now - t.get('last_shot', -99.0) >= cfg['fire_interval']:
+            t['last_shot'] = now
+            crew_fire(c, 't%d' % t['seat'], t['pid'], prof['name'], m['x'], m['y'], t['yaw'])
+            if STATE['phase'] != 'playing':
+                return
     # --- победа в режиме «До победы» ---
     if STATE['phase'] == 'playing' and c['mode'] == 'to_win' and c['goal'] > 0 and c['crew_score'] >= c['goal'] and m['hull'] > 0:
         finish_round('crew', 'Экипаж достиг цели по урону')
@@ -1724,7 +1715,7 @@ def building_state(viewer_pid=None, op=False):
                             cd = m['boxes_cd'].get('%s:%d' % (wk, bi), 0.0)
                             boxes.append({'idx': bi, 'ready': now >= cd, 'cd': round(max(0.0, cd - now), 1)})
                         me['boxes'] = boxes
-                        if me.get('mag', 0) <= 0 and m['moving']:
+                        if me.get('mag', 0) <= 0:
                             avail = [b for b in boxes if b['ready']]
                             if avail:
                                 bi = min(avail, key=lambda b: math.hypot(m['x'] - CREW_BOXES[b['idx']]['x'], m['y'] - CREW_BOXES[b['idx']]['y']))['idx']

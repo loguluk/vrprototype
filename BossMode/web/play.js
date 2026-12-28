@@ -401,8 +401,8 @@
       const m = c.machine;
       right += `<div class="hudCard"><div class="small muted">Броня ELLIC</div><div class="bar"><i style="width:${Math.max(0, m.armor / Math.max(1, m.max_armor) * 100)}%"></i></div><div class="small">${m.armor} / ${m.max_armor}</div></div>`;
       right += `<div class="hudCard"><div class="small muted">Корпус ELLIC</div><div class="bar hull"><i style="width:${Math.max(0, m.hull / Math.max(1, m.max_hull) * 100)}%"></i></div><div class="small">${m.hull} / ${m.max_hull}</div></div>`;
-      const st = m.moving ? '🚀 ELLIC движется' : '⛔ ELLIC стоит';
-      right += `<div class="hudCard ${m.moving ? '' : 'team-hunters'}" style="font-weight:800">${st}</div>`;
+      const st = m.moving ? '🚀 ELLIC движется' : 'ELLIC стоит';
+      right += `<div class="hudCard" style="font-weight:800">${st}</div>`;
     }
     $('hudRight').innerHTML = right;
     // bottom left
@@ -428,9 +428,7 @@
         br += `<div class="hudCard small muted">+1 у края круга · +3 ближе к центру</div>`;
       }
     } else if ((isTurret || isPilot) && c.machine) {
-      const m = c.machine;
-      if (!m.moving) hint = 'Орудия на паузе. ELLIC стоит';
-      else if (isPilot) hint = '';
+      if (isPilot) hint = '';
       else if (localMe.turret && localMe.turret.mag <= 0) {
         if (state.me && state.me.nearest_box) hint = `Пусто. Попади по коробке ${arrowFor(state.me.nearest_box.rel_angle)} ${state.me.nearest_box.dist} м`;
         else if (state.me && state.me.box_wait != null) hint = `Пусто · коробки перезаряжаются, ближайшая через ${Number(state.me.box_wait).toFixed(1)} с`;

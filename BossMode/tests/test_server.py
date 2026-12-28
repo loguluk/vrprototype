@@ -307,19 +307,17 @@ class LogicTests(unittest.TestCase):
             # На время проверки коробок убираем охотника с линии огня (он не участвует в этих выстрелах)
             h['alive'] = False; h['respawn_at'] = clk.t + 999.0
             t1['mag'] = 2; t2['mag'] = 3; m['pilot_mag'] = 3
-            # Остановлен: выстрел заблокирован, патроны не меняются
+            # Правило «огонь только при движении» убрано: ELLIC стоит, но выстрел работает.
+            # 2 -> выстрел по коробке A -> 1 + 3 = 4; остальные магазины и счёт не меняются
             yaw_a = math.degrees(math.atan2(boxes[0]['y'] - m['y'], boxes[0]['x'] - m['x']))
             m['moving'] = False
-            S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_a)
-            self.assertEqual(t1['mag'], 2)
-            # Движется: 2 -> выстрел по коробке A -> 1 + 3 = 4; остальные магазины и счёт не меняются
-            m['moving'] = True
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_a)
             self.assertEqual(t1['mag'], 4)
             self.assertEqual((m['pilot_mag'], t2['mag']), (3, 3))
             self.assertEqual((c['crew_score'], c['hunter_score']), (0, 0))
             self.assertIn('t0:0', m['boxes_cd'])
-            # Та же коробка на кулдауне для этого орудия: выстрел тратит патрон, пополнения нет
+            # На ходу та же коробка на кулдауне для этого орудия: выстрел тратит патрон, пополнения нет
+            m['moving'] = True
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_a)
             self.assertEqual(t1['mag'], 3)
             # Другая турель может пользоваться той же коробкой
@@ -348,6 +346,34 @@ class LogicTests(unittest.TestCase):
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_b)
             self.assertEqual(t1['mag'], 3)
             self.assertEqual(c['crew_score'], 0)
+
+    def test_crew_fire_while_standing(self):
+        # Огонь пилота и турелей разрешён и когда ELLIC стоит (правило «огонь только при движении» убрано).
+        with FakeClock() as clk:
+            pre, profs = make_round([('T', {'type': 'turret', 'seat': 0}), ('H', {'type': 'hunter'})])
+            c = S.STATE['combat']; m = c['machine']; t = m['turrets'][0]
+            m['move_hist'] = [(clk.t, m['x'], m['y'])]
+            S.STATE['sim']['forward'] = 0.0; S.STATE['sim']['turn'] = 0.0; S.STATE['sim']['fire'] = False
+            m['pilot_mag'] = 3; t['mag'] = 3
+            shots0 = S.STATE['shot_next']
+            for _ in range(12):
+                clk.t += 0.05; keep_alive(clk)
+                S.STATE['sim']['fire'] = True
+                S.tick(0.05)
+            self.assertFalse(m['moving'])
+            self.assertGreaterEqual(S.STATE['shot_next'] - shots0, 1, 'пилот должен стрелять стоя')
+            # Турель тоже стреляет на месте
+            S.STATE['sim']['fire'] = False
+            for _ in range(10):
+                clk.t += 0.05; keep_alive(clk); S.tick(0.05)
+            t['mag'] = 3
+            shots1 = S.STATE['shot_next']
+            for _ in range(12):
+                clk.t += 0.05; keep_alive(clk)
+                S.player_action(t['pid'], {'type': 'turret_input', 'yaw': 0.0, 'fire': True})
+                S.tick(0.05)
+            self.assertFalse(m['moving'])
+            self.assertGreaterEqual(S.STATE['shot_next'] - shots1, 1, 'турель должна стрелять стоя')
 
     def test_hunter_protection_respawn_and_pickups(self):
         with FakeClock() as clk:
@@ -766,8 +792,8 @@ class HttpTests(unittest.TestCase):
         self.act(h, 'set_role', role='hunter')
         self.sim(forward=0, turn=0, fire=False)
         st = self.start_and_wait_playing([h, t], sim_forward=1.0)
-        # Водим симулятор вперёд; пока ELLIC стоит, огонь заблокирован. Как только движение
-        # подтверждено, нажимаем огонь турели заново: 2 попадания = цель 2.
+        # Водим симулятор вперёд и наводим турель на охотника (огонь разрешён и на ходу, и на месте):
+        # 2 попадания = цель 2.
         t0 = time.time()
         while time.time() - t0 < 4.0:
             self.sim(forward=1.0, turn=0, fire=False)
