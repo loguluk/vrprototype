@@ -166,8 +166,6 @@ private:
 	UPROPERTY()
 	TObjectPtr<class UMaterialInstanceDynamic> CabinMatAmber;
 
-	FVector CabinOffsetInRightController = FVector::ZeroVector;
-	float CabinYawOffset = 0.0f;
 	bool bCabinCreated = false;
 
 	UPROPERTY()

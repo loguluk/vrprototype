@@ -610,43 +610,22 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 			FakeCam->SetWorldLocation(P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}
-	auto FindRightController = [this, P]() -> USceneComponent*
-	{
-		if (USceneComponent* C = FindPawnComponentExact(P, TEXT("MotionControllerRightGrip")))
-		{
-			return C;
-		}
-		if (USceneComponent* C = FindPawnComponentExact(P, TEXT("MotionControllerRightAim")))
-		{
-			return C;
-		}
-		return FindPawnComponent(P, TEXT("RightGrip"));
-	};
-	USceneComponent* RightComp = FindRightController();
 	if (!bCabinCreated)
 	{
-		if (!RightComp)
-		{
-			return;
-		}
 		USceneComponent* CameraComp = FindPawnComponent(P, TEXT("Camera"));
 		if (!CameraComp)
 		{
 			return;
 		}
 		FVector EyeLoc = CameraComp->GetComponentLocation();
-		FTransform RightT = RightComp->GetComponentTransform();
-		// Wait until both the headset and right-controller poses are valid (not at the floor origin).
-		if (EyeLoc.Z < P->GetActorLocation().Z + 40.0f || RightT.GetLocation().Z < P->GetActorLocation().Z + 10.0f)
+		// Wait until the headset eye pose is valid (not at the floor origin).
+		if (EyeLoc.Z < P->GetActorLocation().Z + 40.0f)
 		{
 			if (!bFakeCabinTest)
 			{
 				return;
 			}
-			// Отладочный режим на ПК без шлема (-EllicFakeCabin): фиксированные позы головы/правого контроллера.
-			const float CamYaw = CameraComp->GetComponentRotation().Yaw;
 			EyeLoc = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
-			RightT = FTransform(FRotator(0.0f, CamYaw, 0.0f), EyeLoc + FVector(32.0f, 26.0f, -22.0f));
 		}
 		CabinMatFrame = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.10f, 0.15f, 0.24f, 1.0f));
 		CabinMatPanel = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.025f, 0.04f, 0.065f, 1.0f));
@@ -772,28 +751,23 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 			BossCabinHudComp->SetVisibility(false, true);
 		}
 
-		// Capture the offset relative to the right controller. Cabin origin = eye level at creation;
-		// afterwards only the right controller transform drives it, so turning the head does not move it.
-		CabinOffsetInRightController = RightT.InverseTransformPosition(EyeLoc);
-		CabinYawOffset = CameraComp->GetComponentRotation().Yaw - RightT.Rotator().Yaw;
 		bCabinCreated = true;
-		UE_LOG(LogTemp, Log, TEXT("EllicArena: local cabin created at eye level (eye %.0f,%.0f,%.0f; right %.0f,%.0f,%.0f; yaw offset %.1f)"),
-			EyeLoc.X, EyeLoc.Y, EyeLoc.Z, RightT.GetLocation().X, RightT.GetLocation().Y, RightT.GetLocation().Z, CabinYawOffset);
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: local cabin created at eye level (eye %.0f,%.0f,%.0f)"), EyeLoc.X, EyeLoc.Y, EyeLoc.Z);
 	}
-	if (bCabinCreated && CabinRoot && RightComp)
+	if (bCabinCreated && CabinRoot)
 	{
-		FTransform RightT = RightComp->GetComponentTransform();
-		if (bFakeCabinTest)
+		// Cabin is bound to headset eye level: origin = current eye position, yaw = gaze yaw.
+		// It stays in front of the pilot at eye height no matter where the right controller/hand is.
+		USceneComponent* CameraCompNow = FindPawnComponent(P, TEXT("Camera"));
+		if (!CameraCompNow)
 		{
-			USceneComponent* CameraCompNow = FindPawnComponent(P, TEXT("Camera"));
-			const float CamYaw = CameraCompNow ? CameraCompNow->GetComponentRotation().Yaw : 0.0f;
-			const FVector FakeEye = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
-			RightT = FTransform(FRotator(0.0f, CamYaw, 0.0f), FakeEye + FVector(32.0f, 26.0f, -22.0f));
+			return;
 		}
-		const float Yaw = RightT.Rotator().Yaw + CabinYawOffset;
+		const FVector EyeNow = CameraCompNow->GetComponentLocation();
+		const float Yaw = CameraCompNow->GetComponentRotation().Yaw;
 		// Cabin 10 cm left of the pilot so the dashboard/HUD sit slightly left of the view axis.
 		const FVector RightVec = FRotationMatrix(FRotator(0.0f, Yaw, 0.0f)).GetScaledAxis(EAxis::Y);
-		const FVector Loc = RightT.TransformPosition(CabinOffsetInRightController) - RightVec * 10.0f;
+		const FVector Loc = EyeNow - RightVec * 10.0f;
 		CabinRoot->SetWorldLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 	}
 }

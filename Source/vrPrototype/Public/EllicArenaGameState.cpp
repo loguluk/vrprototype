@@ -102,14 +102,9 @@ void AEllicArenaGameState::EnsureLocalVisuals()
 		FActorSpawnParameters Params;
 		Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		LocalVisuals = World->SpawnActor<AEllicArenaVisuals>(AEllicArenaVisuals::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
-		if (GetNetMode() == NM_Client && !LocalBackdrop)
-		{
-			// ?? ???????-??????????? ?????? ??? ?????? AEllicServerBackdrop; ???????-????? ?? ???? ?????,
-			// ????? ???? ????? ?????? ?????? ??? ????? ??? ???? ? ????.
-			LocalBackdrop = World->SpawnActor<AEllicServerBackdrop>(AEllicServerBackdrop::StaticClass(), FVector::ZeroVector, FRotator::ZeroRotator, Params);
-		}
-		UE_LOG(LogTemp, Log, TEXT("EllicArena: local visuals ensured (netmode=%d visuals=%d backdrop=%d)"),
-			static_cast<int32>(GetNetMode()), LocalVisuals ? 1 : 0, LocalBackdrop ? 1 : 0);
+		// No opaque backdrop on clients: PICO video see-through is the background and must stay visible.
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: local visuals ensured (netmode=%d visuals=%d)"),
+			static_cast<int32>(GetNetMode()), LocalVisuals ? 1 : 0);
 	}
 }
 

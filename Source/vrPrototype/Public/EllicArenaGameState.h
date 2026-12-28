@@ -6,7 +6,6 @@
 #include "EllicArenaGameState.generated.h"
 
 class AEllicArenaVisuals;
-class AEllicServerBackdrop;
 
 UCLASS()
 class VRPROTOTYPE_API AEllicArenaGameState : public AGameStateBase
@@ -79,10 +78,6 @@ public:
 	/** Local-only arena decor actor, created on server and on every client. */
 	UPROPERTY(Transient)
 	TObjectPtr<AEllicArenaVisuals> LocalVisuals;
-
-	/** Local-only dark room/floor on remote clients (the listen server already has ServerBackdrop). */
-	UPROPERTY(Transient)
-	TObjectPtr<AEllicServerBackdrop> LocalBackdrop;
 
 	UFUNCTION(NetMulticast, Reliable)
 	void MulticastBurst(FVector Location, FLinearColor Color, uint8 Style);
