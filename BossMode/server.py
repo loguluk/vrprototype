@@ -159,6 +159,8 @@ ARENA_RING_WIDTH = 0.14       # ширина золотого кольца, м
 CENTER_RADIUS = 1.15          # InnerR медальона, м
 PLAY_RADIUS = 9.0             # предел движения босса (как ArenaRadiusForPilot = 900 см в Unreal)
 HUNTER_PLAY_RADIUS = 9.45     # предел движения охотников (внутри кольца)
+HUNTER_TURN_ACCEL_TIME = 0.45  # разгон поворота охотника до максимума, с
+HUNTER_TURN_STOP_TIME = 0.10   # торможение/реверс поворота охотника, с
 PICKUP_RADIUS = 0.8
 BOX_RADIUS = 0.85
 BOSS_RADIUS = 0.80            # уменьшенный габарит ELLIC (было 1.05): сложнее попасть, меньше силуэт
@@ -774,7 +776,7 @@ def build_round_start(machine):
             'alive': True, 'respawn_at': 0.0, 'protect_until': 0.0, 'last_shot': -99.0,
             'inactive': False, 'in_zone': [], 'input': {'fwd': 0.0, 'turn': 0.0, 'fire': False},
             'input_ts': 0.0, 'pickup_ready': [0.0] * len(PICKUPS), 'respawn_spawn': None,
-            'need_release': False, 'moving': False,
+            'need_release': False, 'moving': False, 'turn_vel': 0.0,
         })
     machine_entry = {
         'mid': machine['id'], 'name': machine['name'], 'x': machine['x'], 'y': machine['y'], 'yaw': machine['yaw'],
@@ -860,6 +862,7 @@ def start_playing():
     for h in STATE['combat']['hunters']:
         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
         h['need_release'] = False
+        h['turn_vel'] = 0.0
     for t in STATE['combat']['machine']['turrets']:
         t['fire'] = False
         t['need_release'] = False
@@ -887,6 +890,7 @@ def set_pause(reason):
     for h in c['hunters']:
         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
         h['need_release'] = True
+        h['turn_vel'] = 0.0
     for t in c['machine']['turrets']:
         t['fire'] = False
         t['need_release'] = True
@@ -916,6 +920,7 @@ def resume_game():
     for h in c['hunters']:
         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
         h['need_release'] = True
+        h['turn_vel'] = 0.0
     for t in c['machine']['turrets']:
         t['fire'] = False
         t['need_release'] = True
@@ -1216,6 +1221,7 @@ def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
             h['respawn_at'] = now_t() + cfg['hunter_respawn']
             h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
             h['need_release'] = True
+            h['turn_vel'] = 0.0
             add_event('%s сбил %s (возрождение через %.1f с)' % (owner_name, h['name'], cfg['hunter_respawn']), 'hit', 'crew')
         else:
             add_event('%s попал в %s (HP %d)' % (owner_name, h['name'], h['hp']), 'hit', 'crew')
@@ -1313,6 +1319,7 @@ def tick(dt):
                     if h['pid'] == p['id']:
                         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
                         h['need_release'] = True
+                        h['turn_vel'] = 0.0
         elif not p['online'] and online:
             p['online'] = True
             p['offline_since'] = None
@@ -1462,10 +1469,12 @@ def tick(dt):
         if h['inactive'] or not (prof and prof.get('online')):
             h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
             h['moving'] = False
+            h['turn_vel'] = 0.0
             continue
         if not h['alive']:
             h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
             h['moving'] = False
+            h['turn_vel'] = 0.0
             if now >= h['respawn_at']:
                 # выбираем свободную точку возрождения рядом с маршрутом к патронам
                 spawn = None
@@ -1486,6 +1495,7 @@ def tick(dt):
                 h['in_zone'] = []
                 h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
                 h['need_release'] = True
+                h['turn_vel'] = 0.0
                 add_event('%s возродился' % h['name'], 'info', 'hunters')
             continue
         inp = h.get('input') or {'fwd': 0.0, 'turn': 0.0, 'fire': False}
@@ -1494,7 +1504,22 @@ def tick(dt):
             h['input'] = inp
         if h.get('need_release') and not inp.get('fire', False):
             h['need_release'] = False
-        h['yaw'] = normalize_deg(h['yaw'] + clamp(inp.get('turn', 0.0), -1.0, 1.0) * cfg['hunter_turn_speed'] * dt)
+        # Плавный поворот: угловая скорость разгоняется до hunter_turn_speed за ~0.45 с,
+        # а при отпускании/смене направления гасится быстро (~0.1 с), без рывков.
+        turn_in = clamp(inp.get('turn', 0.0), -1.0, 1.0)
+        max_turn = cfg['hunter_turn_speed']
+        target_vel = turn_in * max_turn
+        vel = float(h.get('turn_vel', 0.0))
+        if abs(turn_in) < 0.01 or vel * turn_in < 0.0:
+            turn_rate = max_turn / HUNTER_TURN_STOP_TIME
+        else:
+            turn_rate = max_turn / HUNTER_TURN_ACCEL_TIME
+        if vel < target_vel:
+            vel = min(target_vel, vel + turn_rate * dt)
+        elif vel > target_vel:
+            vel = max(target_vel, vel - turn_rate * dt)
+        h['turn_vel'] = vel
+        h['yaw'] = normalize_deg(h['yaw'] + vel * dt)
         f = clamp(inp.get('fwd', 0.0), -1.0, 1.0)
         h['moving'] = abs(f) > 0.05  # для анимации шага/снега в HTML (игрок не «летает», а идёт)
         if abs(f) > 0.05:
@@ -1734,6 +1759,7 @@ def building_state(viewer_pid=None, op=False):
     state = {
         'now': round(now, 2), 'phase': STATE['phase'], 'round': STATE['round'], 'countdown': round(STATE['countdown'], 2),
         'game_mode': pmode, 'game_goal': pgoal, 'next_pilot': STATE['next_pilot'],
+        'hunter_turn_speed': cfg['hunter_turn_speed'],
         'roles_open': bool(STATE['roles_open']), 'notice': STATE['notice'] if now < STATE['notice_until'] else '',
         'custom_avatars_enabled': bool(cfg.get('custom_avatars_enabled', True)),
         'paused': bool(STATE['paused']), 'pause_reason': STATE['pause_reason'],

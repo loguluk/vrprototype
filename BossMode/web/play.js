@@ -19,6 +19,7 @@
   let alertUntil = 0, lastHp = null, lastHull = null, lastArmor = null, lastAmmo = null;
   let canvas = null, ctx = null, viewW = 0, viewH = 0, rafRun = false, lastRaf = 0;
   let localMe = null;
+  let hunterYaw = null, hunterTurnVel = 0;
   let lastInputSent = 0, lastTurretSent = 0;
 
   function msg(text, ok) { noticeMsg = text || ''; noticeOk = !!ok; noticeUntil = Date.now() + 4000; renderLobbyNotice(); }
@@ -357,7 +358,7 @@
     if (isHunter) {
       const h = findHunterState(role);
       if (!h || h.inactive) { showWaitOverlay('Бой идёт', h ? 'Нет связи с вашим персонажем. Переподключение…' : 'Вы ждёте следующего раунда.'); hideControls(); return; }
-      view = { x: h.x, y: h.y, yaw: h.yaw, side: 'hunters', h: h };
+      view = { x: h.x, y: h.y, yaw: (hunterYaw != null ? hunterYaw : h.yaw), side: 'hunters', h: h };
     } else if (isTurret) {
       const t = findTurretState(role);
       if (!t) { showWaitOverlay('Бой идёт', 'Турель не активна в этом раунде.'); hideControls(); return; }
@@ -664,11 +665,38 @@
     const dist = side === 0 ? (mapX - px + (1 - stepX) / 2) / (dx || 1e-9) : (mapY - py + (1 - stepY) / 2) / (dy || 1e-9);
     return { dist: Math.max(0.05, dist), side, cell };
   }
+  // Плавный локальный поворот охотника между опросами сервера (кадры rAF, не рывки по 15°):
+  // повторяет разгон/торможение сервера и мягко подтягивается к его yaw.
+  function updateHunterView(dt) {
+    const h = localMe && localMe.hunter;
+    if (!h || !localMe.view) return;
+    const playing = state && state.phase === 'playing';
+    if (!playing || !h.alive) {
+      hunterYaw = h.yaw; hunterTurnVel = 0;
+      localMe.view.yaw = h.yaw;
+      return;
+    }
+    if (hunterYaw == null || Math.abs(norm(h.yaw - hunterYaw)) > 45) {
+      hunterYaw = h.yaw; hunterTurnVel = 0;
+    }
+    const turnIn = ((input.right || keyInput.right) ? 1 : 0) - ((input.left || keyInput.left) ? 1 : 0);
+    const maxTurn = state.hunter_turn_speed || 120;
+    const targetVel = turnIn * maxTurn;
+    const turnRate = (!turnIn || hunterTurnVel * turnIn < 0) ? maxTurn / 0.10 : maxTurn / 0.45;
+    if (hunterTurnVel < targetVel) hunterTurnVel = Math.min(targetVel, hunterTurnVel + turnRate * dt);
+    else if (hunterTurnVel > targetVel) hunterTurnVel = Math.max(targetVel, hunterTurnVel - turnRate * dt);
+    hunterYaw = norm(hunterYaw + hunterTurnVel * dt);
+    const err = norm(h.yaw - hunterYaw);
+    const gain = Math.abs(err) > 8 ? 14 : 6;
+    hunterYaw = norm(hunterYaw + err * Math.min(1, dt * gain));
+    localMe.view.yaw = hunterYaw;
+  }
   function frame(ts) {
     if (!rafRun) return;
     const dt = Math.min(0.1, (ts - lastRaf) / 1000 || 0);
     lastRaf = ts;
     if (state && (state.phase === 'playing' || state.phase === 'paused')) {
+      if (localMe && localMe.role && localMe.role.type === 'hunter') updateHunterView(dt);
       if (turret.turning && localMe && localMe.role && localMe.role.type === 'turret') {
         turret.yaw = norm(turret.yaw + turret.turning * 110 * dt);
         if (Math.floor(ts / 110) !== Math.floor((ts - dt * 1000) / 110)) sendTurretInput();
