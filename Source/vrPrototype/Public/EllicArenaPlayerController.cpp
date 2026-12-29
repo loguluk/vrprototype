@@ -610,22 +610,28 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 			FakeCam->SetWorldLocation(P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}
+	// The cockpit HUD screen centre sits at this local Z inside the cabin; anchoring uses it
+	// to put the cabin window exactly at the pilot's eye level.
+	const float HudScreenLocalZ = -20.5f;
 	if (!bCabinCreated)
 	{
 		USceneComponent* CameraComp = FindPawnComponent(P, TEXT("Camera"));
-		if (!CameraComp)
+		USceneComponent* GunComp = FindClientGunSource(P);
+		if (!CameraComp || !GunComp)
 		{
 			return;
 		}
 		FVector EyeLoc = CameraComp->GetComponentLocation();
-		// Wait until the headset eye pose is valid (not at the floor origin).
-		if (EyeLoc.Z < P->GetActorLocation().Z + 40.0f)
+		FVector GunLoc = GunComp->GetComponentLocation();
+		// Wait until both the headset eye pose and the gun are tracked (not at the floor origin).
+		if (EyeLoc.Z < P->GetActorLocation().Z + 40.0f || GunLoc.Z < P->GetActorLocation().Z + 10.0f)
 		{
 			if (!bFakeCabinTest)
 			{
 				return;
 			}
 			EyeLoc = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
+			GunLoc = EyeLoc + FVector(0.0f, 10.0f, -22.0f);
 		}
 		CabinMatFrame = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.10f, 0.15f, 0.24f, 1.0f));
 		CabinMatPanel = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.025f, 0.04f, 0.065f, 1.0f));
@@ -743,7 +749,7 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 			BossCabinHudComp->SetBlendMode(EWidgetBlendMode::Transparent);
 			BossCabinHudComp->SetBackgroundColor(FLinearColor(0.0f, 0.0f, 0.0f, 0.0f));
 			BossCabinHudComp->SetTwoSided(true);
-			BossCabinHudComp->SetRelativeLocationAndRotation(FVector(HX - 5.8f, 0.0f, -20.5f), FRotator(0.0f, 180.0f, 0.0f));
+			BossCabinHudComp->SetRelativeLocationAndRotation(FVector(HX - 5.8f, 0.0f, HudScreenLocalZ), FRotator(0.0f, 180.0f, 0.0f));
 			BossCabinHudComp->SetRelativeScale3D(FVector(0.066f));
 			BossCabinHudComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			BossCabinHudComp->SetCastShadow(false);
@@ -752,22 +758,38 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		}
 
 		bCabinCreated = true;
-		UE_LOG(LogTemp, Log, TEXT("EllicArena: local cabin created at eye level (eye %.0f,%.0f,%.0f)"), EyeLoc.X, EyeLoc.Y, EyeLoc.Z);
+		UE_LOG(LogTemp, Log, TEXT("EllicArena: local cabin created (eye %.0f,%.0f,%.0f; gun %.0f,%.0f,%.0f)"),
+			EyeLoc.X, EyeLoc.Y, EyeLoc.Z, GunLoc.X, GunLoc.Y, GunLoc.Z);
 	}
 	if (bCabinCreated && CabinRoot)
 	{
-		// Cabin is bound to headset eye level: origin = current eye position, yaw = gaze yaw.
-		// It stays in front of the pilot at eye height no matter where the right controller/hand is.
+		// Cabin is attached to the gun (ELLIC gun transform = VRPawn "Audio" component):
+		//   * XY position and yaw follow the gun (the cabin looks where the gun points);
+		//   * height is taken from the headset eye so the HUD window centre is at eye level.
 		USceneComponent* CameraCompNow = FindPawnComponent(P, TEXT("Camera"));
-		if (!CameraCompNow)
+		USceneComponent* GunCompNow = FindClientGunSource(P);
+		if (!CameraCompNow || !GunCompNow)
 		{
 			return;
 		}
-		const FVector EyeNow = CameraCompNow->GetComponentLocation();
-		const float Yaw = CameraCompNow->GetComponentRotation().Yaw;
-		// Cabin 10 cm left of the pilot so the dashboard/HUD sit slightly left of the view axis.
+		FVector EyeNow = CameraCompNow->GetComponentLocation();
+		FVector GunNow = GunCompNow->GetComponentLocation();
+		const FVector GunFwd = GunCompNow->GetForwardVector();
+		float Yaw = GunCompNow->GetComponentRotation().Yaw;
+		if (FMath::Abs(GunFwd.X) + FMath::Abs(GunFwd.Y) > 1e-3f)
+		{
+			Yaw = FMath::RadiansToDegrees(FMath::Atan2(GunFwd.Y, GunFwd.X));
+		}
+		if (bFakeCabinTest)
+		{
+			// Desktop test without a headset: synthetic gun 10 cm right of the view axis, below the eyes.
+			EyeNow = P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f);
+			GunNow = EyeNow + FVector(0.0f, 10.0f, -22.0f);
+			Yaw = CameraCompNow->GetComponentRotation().Yaw;
+		}
+		// Cabin 10 cm left of the gun so the dashboard/HUD sit slightly left of the gun axis.
 		const FVector RightVec = FRotationMatrix(FRotator(0.0f, Yaw, 0.0f)).GetScaledAxis(EAxis::Y);
-		const FVector Loc = EyeNow - RightVec * 10.0f;
+		const FVector Loc(GunNow.X - RightVec.X * 10.0f, GunNow.Y - RightVec.Y * 10.0f, EyeNow.Z - HudScreenLocalZ);
 		CabinRoot->SetWorldLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 	}
 }
