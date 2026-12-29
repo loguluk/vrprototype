@@ -10,6 +10,8 @@
   let pollTimer = null, pollBusy = false, lastEventId = 0;
   let noticeMsg = '', noticeOk = false, noticeUntil = 0;
   let input = { up: false, down: false, left: false, right: false, fire: false };
+  let keyInput = { up: false, down: false, left: false, right: false };
+  const keysHeld = new Set();
   let btnPtrs = { up: new Set(), down: new Set(), left: new Set(), right: new Set(), fire: new Set() };
   let turret = { yaw: 0, fire: false, init: false, dragId: null, lastX: 0, turning: 0 };
   let crop = { img: null, zoom: 1, x: 0, y: 0 };
@@ -469,30 +471,86 @@
   // ---------------------------------------------------------------- touch input
   function setupTouch() {
     const map = { up: 'btnUp', down: 'btnDown', left: 'btnLeft', right: 'btnRight', fire: 'btnFire' };
+    const pressBtn = (act, token, el) => {
+      btnPtrs[act].add(token); el.classList.add('on');
+      if (act === 'fire') {
+        const r = currentRole();
+        if (r && r.type === 'turret') turret.fire = true; else input.fire = true;
+      } else input[act] = true;
+      onInputChanged();
+    };
+    const releaseBtn = (act, token, el) => {
+      btnPtrs[act].delete(token);
+      if (btnPtrs[act].size === 0) {
+        el.classList.remove('on');
+        if (act === 'fire') { input.fire = false; turret.fire = false; } else input[act] = false;
+      }
+      onInputChanged();
+    };
     Object.keys(map).forEach(act => {
       const el = $(map[act]); if (!el) return;
-      const down = ev => {
-        ev.preventDefault();
-        try { el.setPointerCapture(ev.pointerId); } catch (e) {}
-        btnPtrs[act].add(ev.pointerId); el.classList.add('on');
-        if (act === 'fire') {
-          const r = currentRole();
-          if (r && r.type === 'turret') turret.fire = true; else input.fire = true;
-        } else input[act] = true;
-        onInputChanged();
+      // Касания обрабатываем через touch-события (с preventDefault), а мышь/перо — через pointer/mouse.
+      // Так удержание кнопки не срывается браузером на телефоне (скролл/контекстное меню/pointercancel).
+      const tdown = ev => {
+        if (ev.cancelable) ev.preventDefault();
+        for (const t of ev.changedTouches) pressBtn(act, 't' + t.identifier, el);
       };
-      const up = ev => {
-        btnPtrs[act].delete(ev.pointerId);
-        if (btnPtrs[act].size === 0) {
-          el.classList.remove('on');
-          if (act === 'fire') { input.fire = false; turret.fire = false; } else input[act] = false;
-        }
-        onInputChanged();
+      const tup = ev => {
+        for (const t of ev.changedTouches) releaseBtn(act, 't' + t.identifier, el);
       };
-      el.addEventListener('pointerdown', down);
-      el.addEventListener('pointerup', up);
-      el.addEventListener('pointercancel', up);
-      el.addEventListener('lostpointercapture', up);
+      el.addEventListener('touchstart', tdown, { passive: false });
+      el.addEventListener('touchend', tup);
+      el.addEventListener('touchcancel', tup);
+      el.addEventListener('contextmenu', ev => ev.preventDefault());
+      if (window.PointerEvent) {
+        const pdown = ev => {
+          if (ev.pointerType === 'touch') return;
+          ev.preventDefault();
+          try { el.setPointerCapture(ev.pointerId); } catch (e) {}
+          pressBtn(act, 'p' + ev.pointerId, el);
+        };
+        const pup = ev => {
+          if (ev.pointerType === 'touch') return;
+          releaseBtn(act, 'p' + ev.pointerId, el);
+        };
+        el.addEventListener('pointerdown', pdown);
+        el.addEventListener('pointerup', pup);
+        el.addEventListener('pointercancel', pup);
+        el.addEventListener('lostpointercapture', pup);
+      } else {
+        const mdown = ev => {
+          if (ev.button != null && ev.button !== 0) return;
+          ev.preventDefault();
+          pressBtn(act, 'm', el);
+        };
+        const mup = () => releaseBtn(act, 'm', el);
+        el.addEventListener('mousedown', mdown);
+        el.addEventListener('mouseup', mup);
+        el.addEventListener('mouseleave', mup);
+      }
+    });
+    // Клавиатура на ПК (HTML-страница в браузере): WASD / стрелки — идти и поворачивать.
+    const keyMap = { ArrowUp: 'up', KeyW: 'up', ArrowDown: 'down', KeyS: 'down',
+                     ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right' };
+    const isTyping = ev => {
+      const t = ev.target && ev.target.tagName ? ev.target.tagName.toLowerCase() : '';
+      return t === 'input' || t === 'textarea' || t === 'select' || (ev.target && ev.target.isContentEditable);
+    };
+    window.addEventListener('keydown', ev => {
+      const act = keyMap[ev.code]; if (!act || isTyping(ev)) return;
+      const role = currentRole();
+      if (!state || state.phase !== 'playing' || !role || role.type !== 'hunter') return;
+      ev.preventDefault();
+      if (keysHeld.has(ev.code)) return;
+      keysHeld.add(ev.code);
+      keyInput[act] = true;
+      onInputChanged();
+    });
+    window.addEventListener('keyup', ev => {
+      const act = keyMap[ev.code]; if (!act) return;
+      keysHeld.delete(ev.code);
+      if (![...keysHeld].some(k => keyMap[k] === act)) keyInput[act] = false;
+      onInputChanged();
     });
     // turret turn buttons
     const tl = $('tLeft'), tr = $('tRight');
@@ -545,8 +603,8 @@
   function sendHunterInput() {
     if (!pid || !state || state.phase !== 'playing') return;
     lastInputSent = Date.now();
-    const fwd = (input.up ? 1 : 0) - (input.down ? 1 : 0);
-    const turn = (input.right ? 1 : 0) - (input.left ? 1 : 0);
+    const fwd = ((input.up || keyInput.up) ? 1 : 0) - ((input.down || keyInput.down) ? 1 : 0);
+    const turn = ((input.right || keyInput.right) ? 1 : 0) - ((input.left || keyInput.left) ? 1 : 0);
     fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pid: pid, type: 'hunter_input', fwd: fwd, turn: turn, fire: !!input.fire }) }).catch(() => {});
   }
   function sendTurretInput() {
@@ -558,6 +616,8 @@
   function clearInputs(sendNeutral) {
     Object.keys(btnPtrs).forEach(k => btnPtrs[k].clear());
     input = { up: false, down: false, left: false, right: false, fire: false };
+    keyInput = { up: false, down: false, left: false, right: false };
+    keysHeld.clear();
     turret.turning = 0; turret.fire = false; turret.dragId = null;
     ['btnUp', 'btnDown', 'btnLeft', 'btnRight', 'btnFire', 'tLeft', 'tRight'].forEach(id => { const e = $(id); if (e) e.classList.remove('on'); });
     if (sendNeutral && pid && state && state.phase === 'playing') {
