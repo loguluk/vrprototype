@@ -243,6 +243,7 @@ private:
 	bool bAutoFireTest = false;
 	float AutoFireElapsed = 0.0f;
 	bool bFakeCabinTest = false;
+	float FakeCabinPitch = 0.0f;
 	bool bAutoRealShoot = false;
 	bool bAutoWalkTest = false;
 	bool bAutoWalkInit = false;

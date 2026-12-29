@@ -72,6 +72,7 @@ void AEllicArenaPlayerController::BeginPlay()
 		FParse::Value(FCommandLine::Get(), TEXT("EllicAutoSide="), AutoSide);
 		bAutoFireTest = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoFireTest"));
 		bFakeCabinTest = FParse::Param(FCommandLine::Get(), TEXT("EllicFakeCabin"));
+		FParse::Value(FCommandLine::Get(), TEXT("EllicFakePitch="), FakeCabinPitch);
 		bAutoRealShoot = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoRealShoot"));
 		bAutoWalkTest = FParse::Param(FCommandLine::Get(), TEXT("EllicAutoWalkTest"));
 		double CX = 0.0, CY = 0.0;
@@ -608,10 +609,15 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		if (USceneComponent* FakeCam = FindPawnComponent(P, TEXT("Camera")))
 		{
 			FakeCam->SetWorldLocation(P->GetActorLocation() + FVector(0.0f, 0.0f, 170.0f), false, nullptr, ETeleportType::TeleportPhysics);
+			if (FMath::Abs(FakeCabinPitch) > 0.01f)
+			{
+				// Test only: pitch the fake HMD camera (negative = look down) to inspect the lowered cabin.
+				FakeCam->SetWorldRotation(FRotator(FakeCabinPitch, FakeCam->GetComponentRotation().Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+			}
 		}
 	}
 	// The cockpit HUD screen centre sits at this local Z inside the cabin; anchoring uses it
-	// to put the cabin window exactly at the pilot's eye level.
+	// to place the cabin window a chosen distance below the pilot's eyes.
 	const float HudScreenLocalZ = -20.5f;
 	if (!bCabinCreated)
 	{
@@ -789,9 +795,10 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		}
 		// Cabin 10 cm left of the gun so the dashboard/HUD sit slightly left of the gun axis.
 		const FVector RightVec = FRotationMatrix(FRotator(0.0f, Yaw, 0.0f)).GetScaledAxis(EAxis::Y);
-		// Cabin is lowered from eye level: the HUD window centre sits 24 cm below the eyes, so the view
-		// above the dashboard (real room / arena) stays open and the panel occupies the lower part of the view.
-		const float CabinWindowBelowEye = 24.0f;
+		// Cabin is lowered well below eye level: the HUD window centre sits 60 cm below the eyes, so the
+		// straight-ahead view (real room / arena) stays completely clear; the pilot tilts the head down
+		// to read the dashboard (ELLIC armor/hull, ammo, objective, score).
+		const float CabinWindowBelowEye = 60.0f;
 		const FVector Loc(GunNow.X - RightVec.X * 10.0f, GunNow.Y - RightVec.Y * 10.0f, EyeNow.Z - CabinWindowBelowEye - HudScreenLocalZ);
 		CabinRoot->SetWorldLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 	}
