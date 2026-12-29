@@ -765,7 +765,7 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 	{
 		// Cabin is attached to the gun (ELLIC gun transform = VRPawn "Audio" component):
 		//   * XY position and yaw follow the gun (the cabin looks where the gun points);
-		//   * height is taken from the headset eye so the HUD window centre is at eye level.
+		//   * height is taken from the headset eye, with the cabin lowered so the HUD window sits below eye level.
 		USceneComponent* CameraCompNow = FindPawnComponent(P, TEXT("Camera"));
 		USceneComponent* GunCompNow = FindClientGunSource(P);
 		if (!CameraCompNow || !GunCompNow)
@@ -789,7 +789,10 @@ void AEllicArenaPlayerController::UpdateLocalCabin(APawn* P)
 		}
 		// Cabin 10 cm left of the gun so the dashboard/HUD sit slightly left of the gun axis.
 		const FVector RightVec = FRotationMatrix(FRotator(0.0f, Yaw, 0.0f)).GetScaledAxis(EAxis::Y);
-		const FVector Loc(GunNow.X - RightVec.X * 10.0f, GunNow.Y - RightVec.Y * 10.0f, EyeNow.Z - HudScreenLocalZ);
+		// Cabin is lowered from eye level: the HUD window centre sits 24 cm below the eyes, so the view
+		// above the dashboard (real room / arena) stays open and the panel occupies the lower part of the view.
+		const float CabinWindowBelowEye = 24.0f;
+		const FVector Loc(GunNow.X - RightVec.X * 10.0f, GunNow.Y - RightVec.Y * 10.0f, EyeNow.Z - CabinWindowBelowEye - HudScreenLocalZ);
 		CabinRoot->SetWorldLocationAndRotation(Loc, FRotator(0.0f, Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 	}
 }
