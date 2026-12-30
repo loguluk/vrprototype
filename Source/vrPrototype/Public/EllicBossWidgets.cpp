@@ -67,7 +67,7 @@ void UEllicHunterBarWidget::NativeOnInitialized()
 	UVerticalBox* Box = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass());
 	Panel->SetContent(Box);
 
-	NameText = MakeBossText(WidgetTree, TEXT("Охотник"), 34, FLinearColor(1.0f, 0.94f, 0.82f, 1.0f), true);
+	NameText = MakeBossText(WidgetTree, TEXT("Пеший стрелок"), 34, FLinearColor(1.0f, 0.94f, 0.82f, 1.0f), true);
 	NameText->SetJustification(ETextJustify::Center);
 	if (UVerticalBoxSlot* S = Box->AddChildToVerticalBox(NameText))
 	{
@@ -99,7 +99,7 @@ void UEllicHunterBarWidget::SetHunterData(const FString& InName, int32 InHp, int
 {
 	if (NameText)
 	{
-		NameText->SetText(FText::FromString(InName.IsEmpty() ? TEXT("Охотник") : InName));
+		NameText->SetText(FText::FromString(InName.IsEmpty() ? TEXT("Пеший стрелок") : FString::Printf(TEXT("Пеший стрелок · %s"), *InName)));
 	}
 	const float Pct = (bInAlive && InMaxHp > 0) ? FMath::Clamp(static_cast<float>(InHp) / static_cast<float>(InMaxHp), 0.0f, 1.0f) : 0.0f;
 	if (HpBar)
@@ -224,16 +224,17 @@ void UEllicBossCabinWidget::NativeOnInitialized()
 	}
 	StateText = MakeBossText(WidgetTree, TEXT("ELLIC: СТОИТ"), 18, FLinearColor(0.95f, 0.68f, 0.25f, 1.0f), true);
 	if (UHorizontalBoxSlot* S = FooterRow->AddChildToHorizontalBox(StateText)) { S->SetSize(FSlateChildSize(ESlateSizeRule::Fill)); }
-	ScoreText = MakeBossText(WidgetTree, TEXT("Урон экипаж 0 : охотники 0"), 18, FLinearColor(0.8f, 0.88f, 1.0f, 1.0f), true);
+	ScoreText = MakeBossText(WidgetTree, TEXT("Урон ELLIC 0 : пешие стрелки 0"), 18, FLinearColor(0.8f, 0.88f, 1.0f, 1.0f), true);
 	ScoreText->SetJustification(ETextJustify::Right);
 	if (UHorizontalBoxSlot* S = FooterRow->AddChildToHorizontalBox(ScoreText)) { S->SetHorizontalAlignment(HAlign_Right); }
 }
 
 void UEllicBossCabinWidget::RefreshCabin(const FBossCabinState& S)
 {
+	const FString PilotTitle = FString::Printf(TEXT("ELLIC № %d // ПИЛОТ"), S.Slot + 1);
+	if (TitleText) TitleText->SetText(FText::FromString(PilotTitle));
 	if (!S.bActive)
 	{
-		if (TitleText) TitleText->SetText(FText::FromString(TEXT("ELLIC // КАБИНА ПИЛОТА")));
 		if (TimerText) TimerText->SetText(FText::FromString(FString::Printf(TEXT("РАУНД %d · ОЖИДАНИЕ"), S.Round)));
 		if (ObjectiveText) ObjectiveText->SetText(FText::FromString(TEXT("ЦЕЛЬ: ожидание старта раунда. Оператор запускает бой на экране зала.")));
 		if (ArmorText) ArmorText->SetText(FText::FromString(TEXT("БРОНЯ ELLIC  — / —")));
@@ -259,8 +260,8 @@ void UEllicBossCabinWidget::RefreshCabin(const FBossCabinState& S)
 	if (ObjectiveText)
 	{
 		ObjectiveText->SetText(FText::FromString(bTimed
-			? TEXT("ЦЕЛЬ: больше урона охотникам, чем они ELLIC · сбитые охотники возрождаются через 10 с")
-			: FString::Printf(TEXT("ЦЕЛЬ: нанести охотникам %d урона до разрушения корпуса ELLIC · возрождение охотников 10 с"), FMath::RoundToInt(S.Goal))));
+			? TEXT("ЦЕЛЬ: нанести пешим стрелкам больше урона, чем они ELLIC · возрождение через 10 с")
+			: FString::Printf(TEXT("ЦЕЛЬ: нанести пешим стрелкам %d урона до разрушения корпуса ELLIC · возрождение 10 с"), FMath::RoundToInt(S.Goal))));
 	}
 	if (ArmorText) ArmorText->SetText(FText::FromString(FString::Printf(TEXT("БРОНЯ ELLIC  %.0f / %.0f"), S.Armor, S.MaxArmor)));
 	if (ArmorBar) ArmorBar->SetPercent(S.MaxArmor > 0.0f ? FMath::Clamp(S.Armor / S.MaxArmor, 0.0f, 1.0f) : 0.0f);
@@ -283,12 +284,12 @@ void UEllicBossCabinWidget::RefreshCabin(const FBossCabinState& S)
 		}
 		else if (S.PilotMag <= 0)
 		{
-			Warn = TEXT("ПУСТО — попади по жёлтой коробке, чтобы пополнить магазин");
+			Warn = TEXT("ПУСТО — наедь корпусом ELLIC на жёлтую коробку");
 			WarnCol = FLinearColor(1.0f, 0.35f, 0.3f, 1.0f);
 		}
 		else
 		{
-			Warn = TEXT("Огонь готов · ЛКМ/курок — выстрел, жёлтые коробки — патроны");
+			Warn = TEXT("Курок — выстрел без ходьбы · наезд на коробку — патроны");
 			WarnCol = FLinearColor(0.55f, 0.9f, 0.65f, 1.0f);
 		}
 		AmmoWarnText->SetText(FText::FromString(Warn));
@@ -304,7 +305,7 @@ void UEllicBossCabinWidget::RefreshCabin(const FBossCabinState& S)
 	if (ScoreText)
 	{
 		ScoreText->SetText(FText::FromString(bTimed
-			? FString::Printf(TEXT("Урон: экипаж %.0f : охотники %.0f"), S.CrewScore, S.HunterScore)
-			: FString::Printf(TEXT("Цель экипажа: %.0f / %.0f · охотники %.0f"), S.CrewScore, S.Goal, S.HunterScore)));
+			? FString::Printf(TEXT("Урон: ELLIC %.0f : пешие стрелки %.0f"), S.CrewScore, S.HunterScore)
+			: FString::Printf(TEXT("Цель ELLIC: %.0f / %.0f · пешие стрелки %.0f"), S.CrewScore, S.Goal, S.HunterScore)));
 	}
 }

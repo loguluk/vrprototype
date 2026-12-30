@@ -14,6 +14,7 @@ class UStaticMesh;
 class UStaticMeshComponent;
 class UWidgetComponent;
 class UEllicHunterBarWidget;
+class UTextRenderComponent;
 
 USTRUCT()
 struct FBossHunterVis
@@ -43,6 +44,10 @@ struct FBossHunterVis
 
 	UPROPERTY()
 	FString Name;
+
+	/** HTML pid охотника — нужен, чтобы засчитать попадание снаряда мехбота в /api/pilot/shot. */
+	UPROPERTY()
+	FString Pid;
 };
 
 USTRUCT()
@@ -54,6 +59,8 @@ struct FBossCabinState
 	UPROPERTY() bool bMoving = false;
 	UPROPERTY() bool bPaused = false;
 	UPROPERTY() int32 Round = 0;
+	UPROPERTY() int32 Slot = -1;
+	UPROPERTY() FString MachineName;
 	UPROPERTY() float Armor = 0.0f;
 	UPROPERTY() float MaxArmor = 0.0f;
 	UPROPERTY() float Hull = 0.0f;
@@ -65,6 +72,7 @@ struct FBossCabinState
 	UPROPERTY() float Goal = 0.0f;
 	UPROPERTY() float TimeLeft = 0.0f;
 	UPROPERTY() FString Mode = TEXT("timed");
+	UPROPERTY() FString Phase = TEXT("lobby");
 };
 
 /** Локальная составная 3D-модель припаса (коробка/точка подбора): несколько мешей на одном актёре. */
@@ -106,31 +114,44 @@ public:
 	AEllicBossVisuals();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
-	void SetSupplies(const TArray<FVector>& InBoxes, const TArray<FVector>& InSafe, const TArray<FVector>& InOpen);
+	void SetSupplies(const TArray<FVector>& InBoxes, const TArray<FVector>& InSafe, const TArray<FVector>& InOpen, const TArray<uint8>& InAvailable);
 	void SetHunters(const TArray<FBossHunterVis>& InHunters);
 	void SetCabinState(const FBossCabinState& InState);
-	const FBossCabinState& GetCabinState() const { return CabinState; }
+	void SetPilotCabinStates(const TArray<FBossCabinState>& States);
+	const FBossCabinState& GetCabinState(int32 Slot = -1) const;
 	const TArray<FBossHunterVis>& GetHunters() const { return Hunters; }
 
 private:
 	UFUNCTION() void OnRep_Supplies();
+	UFUNCTION() void OnRep_SupplyAvailability();
 	UFUNCTION() void OnRep_Hunters();
 
-	void EnsureAssets();
+	void EnsureAssets(bool bForceReload = false);
 	void RefreshSupplies();
+	void UpdateSupplyVisibility();
 	void RefreshHunters();
+	void ApplyHunterMaterials(ASkeletalMeshActor* A);
+	void RebuildHunterMaterials(bool bReloadAssets);
+	void VerifyHunterMaterials();
+	void HandleAppEnteredForeground();
 	void UpdateHunterWidgets();
+	void UpdatePilotLabels();
 	FVector ArenaCenter() const;
 	bool GetLocalCamera(FVector& OutLoc, FRotator& OutRot) const;
 
 	UPROPERTY(ReplicatedUsing = OnRep_Supplies) TArray<FVector> Boxes;
 	UPROPERTY(ReplicatedUsing = OnRep_Supplies) TArray<FVector> SafePickups;
 	UPROPERTY(ReplicatedUsing = OnRep_Supplies) TArray<FVector> OpenPickups;
+	UPROPERTY(ReplicatedUsing = OnRep_SupplyAvailability) TArray<uint8> SupplyAvailable;
 	UPROPERTY(ReplicatedUsing = OnRep_Hunters) TArray<FBossHunterVis> Hunters;
 	UPROPERTY(Replicated) FBossCabinState CabinState;
+	UPROPERTY(Replicated) TArray<FBossCabinState> PilotCabinStates;
+	mutable FBossCabinState WaitingPilotState;
+	UPROPERTY() TArray<TObjectPtr<UTextRenderComponent>> PilotLabels;
 
 	UPROPERTY() TObjectPtr<USceneComponent> Root;
 	UPROPERTY() TArray<TObjectPtr<AEllicBossProp>> SupplyProps;
@@ -150,8 +171,13 @@ private:
 	UPROPERTY() TObjectPtr<USkeletalMesh> HunterMesh;
 	UPROPERTY() TObjectPtr<UTexture2D> HunterAlbedo;
 	UPROPERTY() TObjectPtr<UTexture2D> HunterAlbedoNcl;
+	UPROPERTY() TArray<TObjectPtr<UTexture2D>> HunterSlotTextures;
 
 	float HunterModelScale = 0.222f;
 	float HunterFloorZ = 0.0f;
 	bool bAssetsReady = false;
+	float HunterMaterialCheckTimer = 0.0f;
+	int32 PendingHunterRebuilds = 0;
+	float HunterRebuildTimer = 0.0f;
+	FDelegateHandle ForegroundDelegateHandle;
 };

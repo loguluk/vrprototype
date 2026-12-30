@@ -45,6 +45,7 @@ public:
 	void Refresh(AEllicArenaPlayerController* PC, AEllicArenaGameState* GS);
 	bool GetSideButtonRect(EEllicSide Side, FBox2D& OutRect) const;
 	bool GetRestartButtonRect(FBox2D& OutRect) const;
+	bool GetMainMenuButtonRect(FBox2D& OutRect) const;
 
 protected:
 	virtual void NativeOnInitialized() override;
@@ -58,6 +59,7 @@ private:
 
 	UFUNCTION()
 	void OnRestartClicked();
+	UFUNCTION() void OnMainMenuClicked();
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> TitleText;
@@ -88,6 +90,8 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UButton> RestartButton;
+	UPROPERTY() TObjectPtr<UWidget> MainMenuBox;
+	UPROPERTY() TObjectPtr<UButton> MainMenuButton;
 
 	TWeakObjectPtr<AEllicArenaPlayerController> OwnerPC;
 };
@@ -121,6 +125,8 @@ private:
 
 	UFUNCTION()
 	void OnStopClicked();
+	UFUNCTION() void OnMainMenuClicked();
+	UFUNCTION() void OnHallClicked();
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> PhaseText;
@@ -139,6 +145,8 @@ private:
 
 	UPROPERTY()
 	TObjectPtr<UButton> StopButton;
+	UPROPERTY() TObjectPtr<UButton> MainMenuButton;
+	UPROPERTY() TObjectPtr<UButton> HallButton;
 
 	UPROPERTY()
 	TObjectPtr<UTextBlock> ControlHintText;

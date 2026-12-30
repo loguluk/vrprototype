@@ -5,6 +5,8 @@
 #include "EllicArenaActors.h"
 #include "EllicArenaStyle.h"
 #include "EllicBossVisuals.h"
+#include "EllicHeadsetJoinSubsystem.h"
+#include "GameFramework/PlayerState.h"
 #include "EllicBossWidgets.h"
 #include "Components/WidgetComponent.h"
 #include "Components/WidgetInteractionComponent.h"
@@ -20,6 +22,12 @@
 #include "Net/UnrealNetwork.h"
 #include "UObject/UnrealType.h"
 #include "HAL/PlatformProcess.h"
+#include "Misc/CoreDelegates.h"
+#include "EllicBossGameMode.h"
+#include "Interfaces/OnlineSessionInterface.h"
+#include "Online/OnlineSessionNames.h"
+#include "OnlineSubsystem.h"
+#include "Kismet/GameplayStatics.h"
 
 #if PLATFORM_ANDROID
 #include "PXR_HMDFunctionLibrary.h"
@@ -45,6 +53,7 @@ void AEllicArenaPlayerController::GetLifetimeReplicatedProps(TArray<FLifetimePro
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AEllicArenaPlayerController, ArenaSlot);
+	DOREPLIFETIME(AEllicArenaPlayerController, bHeadsetReady);
 }
 
 bool AEllicArenaPlayerController::IsServerHostController() const
@@ -87,6 +96,68 @@ void AEllicArenaPlayerController::BeginPlay()
 			UE_LOG(LogTemp, Log, TEXT("EllicArena: auto-test client side=%s center=(%d,%.0f,%.0f)"), *AutoSide, bAutoCenterSet ? 1 : 0, AutoCenterX, AutoCenterY);
 		}
 	}
+#if PLATFORM_ANDROID
+	if (IsLocalController())
+	{
+		ForegroundDelegateHandle = FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this, &AEllicArenaPlayerController::HandleAppEnteredForeground);
+	}
+#endif
+}
+
+void AEllicArenaPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+#if PLATFORM_ANDROID
+	if (ForegroundDelegateHandle.IsValid())
+	{
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundDelegateHandle);
+		ForegroundDelegateHandle.Reset();
+	}
+#endif
+	Super::EndPlay(EndPlayReason);
+}
+
+void AEllicArenaPlayerController::HandleAppEnteredForeground()
+{
+	bPassthroughRequested = false;
+	PassthroughCheckTimer = 0.0f;
+	UE_LOG(LogTemp, Display, TEXT("EllicArena: app entered foreground, re-applying PICO see-through"));
+}
+
+void AEllicArenaPlayerController::UpdatePassthrough(float DeltaSeconds)
+{
+#if PLATFORM_ANDROID
+	if (GetNetMode() != NM_Client)
+	{
+		return;
+	}
+	PassthroughCheckTimer -= DeltaSeconds;
+	if (PassthroughCheckTimer > 0.0f)
+	{
+		return;
+	}
+	// PICO drops see-through when the app is paused (headset off/sleep). Re-apply on resume,
+	// retry quickly on failure, and re-assert periodically while running.
+	PassthroughCheckTimer = bPassthroughRequested ? 2.0f : 0.25f;
+	const int32 R = UPICOXRHMDFunctionLibrary::PXR_SetSeeThroughBackground(true);
+	if (R == 0)
+	{
+		if (!bPassthroughRequested)
+		{
+			UE_LOG(LogTemp, Display, TEXT("EllicArena: PICO see-through background enabled"));
+		}
+		bPassthroughRequested = true;
+		bLoggedPassthroughFailure = false;
+	}
+	else
+	{
+		if (bPassthroughRequested || !bLoggedPassthroughFailure)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("EllicArena: PICO see-through background failed (ret=%d), will retry"), R);
+			bLoggedPassthroughFailure = true;
+		}
+		bPassthroughRequested = false;
+	}
+#endif
 }
 
 USceneComponent* AEllicArenaPlayerController::FindPawnComponent(APawn* InPawn, const TCHAR* NamePart) const
@@ -423,7 +494,7 @@ bool AEllicArenaPlayerController::GetServerLeftPose(FVector& OutHandLocation, FV
 
 bool AEllicArenaPlayerController::GetServerHeadPose(FVector& OutHeadLocation, FRotator& OutHeadRotation) const
 {
-	if (!bHasServerHeadPose)
+	if (!bHasServerHeadPose || FPlatformTime::Seconds() - LastServerHeadPoseAt > 2.0)
 	{
 		return false;
 	}
@@ -837,8 +908,9 @@ void AEllicArenaPlayerController::UpdateBossCabinHud(APawn* InPawn, AEllicArenaG
 		FBossCabinState St;
 		if (AEllicBossVisuals* Vis = CachedBossVisuals.Get())
 		{
-			St = Vis->GetCabinState();
+			St = Vis->GetCabinState(ArenaSlot);
 		}
+		St.Slot = ArenaSlot;
 		BossCabinHud->RefreshCabin(St);
 	}
 }
@@ -898,9 +970,15 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		}
 	}
 
-	const bool bPlaying = (GS->Phase == EEllicArenaPhase::Playing);
 	UpdateLocalCabin(P);
 	UpdateBossCabinHud(P, GS, DeltaSeconds);
+	const bool bPlaying = GS->bBossMode ? GetBossRoundPhase() == TEXT("playing") : GS->Phase == EEllicArenaPhase::Playing;
+	if (GS->bBossMode)
+	{
+		// Boss has one authoritative magazine in Python. Never reset it to zero or earn it by walking.
+		const AEllicBossVisuals* Vis = CachedBossVisuals.Get();
+		SetLocalAmmo(P, bPlaying && Vis ? Vis->GetCabinState(ArenaSlot).PilotMag : 0);
+	}
 	if (!bPawnInputInitialized)
 	{
 		P->DisableInput(this);
@@ -943,7 +1021,7 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		return Pos;
 	};
 
-	if (bPlaying && !bWasPlayingForAmmo)
+	if (!GS->bBossMode && bPlaying && !bWasPlayingForAmmo)
 	{
 		// Each match starts without rounds; the first bullets are earned by walking.
 		SetLocalAmmo(P, 0);
@@ -951,9 +1029,9 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		MoveAmmoAccum = 0.0f;
 		bMoveAmmoInit = true;
 	}
-	bWasPlayingForAmmo = bPlaying;
+	bWasPlayingForAmmo = !GS->bBossMode && bPlaying;
 
-	if (bPlaying && bMoveAmmoInit)
+	if (!GS->bBossMode && bPlaying && bMoveAmmoInit)
 	{
 		const FVector Pos = GetTrackedFloorPosition();
 		const float Dist = FVector::Dist2D(Pos, MoveAmmoLastPoint);
@@ -1017,7 +1095,7 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		}
 	}
 
-	const bool bMenuVisible = (GS->Phase != EEllicArenaPhase::Playing);
+	const bool bMenuVisible = GS->bBossMode ? GetBossRoundPhase() == TEXT("results") : GS->Phase != EEllicArenaPhase::Playing;
 
 	if (HudWidget)
 	{
@@ -1099,7 +1177,6 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	// representations driven from our replicated pose, independent of the buggy blueprint tick.
 	if (UWorld* World = GetWorld())
 	{
-		const int32 OtherSlot = ArenaSlot >= 0 ? AEllicArenaGameState::OtherSlot(ArenaSlot) : -1;
 		for (TActorIterator<APawn> It(World); It; ++It)
 		{
 			APawn* OtherPawn = *It;
@@ -1129,6 +1206,9 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 				continue;
 			}
 			ConfigureVRPawnAvatar(OtherPawn, false);
+			const APlayerState* PS = OtherPawn->GetPlayerState();
+			const int32 OtherSlot = GS->bBossMode ? (PS ? PS->GetPlayerId() - 1 : -1)
+				: (ArenaSlot >= 0 ? AEllicArenaGameState::OtherSlot(ArenaSlot) : -1);
 			FTransform LeftHandXf = FTransform::Identity;
 			FTransform RobotXf = FTransform::Identity;
 			bool bHasPose = false;
@@ -1176,7 +1256,7 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	{
 		BossFireSyncTimer = 0.0f;
 		bLastBossFireSent = bLeftDown;
-		ServerSetBossFireHeld(bLeftDown);
+		ServerSetBossFireHeld(bLeftDown && bPlaying);
 	}
 	if (!bLoggedLeftTriggerState || bLeftDown != bPrevLeftTrigger)
 	{
@@ -1191,6 +1271,7 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 	FVector PanelHitPoint = FVector::ZeroVector;
 	EEllicSide HoveredSide = EEllicSide::None;
 	bool bHoverRestart = false;
+	bool bHoverMainMenu = false;
 	if (bMenuVisible && MenuWidgetComp && MenuWidgetComp->IsVisible() && MenuWidget)
 	{
 		const FTransform MenuT = MenuWidgetComp->GetComponentTransform();
@@ -1230,11 +1311,15 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 								HoveredSide = EEllicSide::Robots;
 							}
 						}
-						else if (GS->Phase == EEllicArenaPhase::Finished)
+						else if (GS->Phase == EEllicArenaPhase::Finished || (GS->bBossMode && GetBossRoundPhase() == TEXT("results")))
 						{
 							if (MenuWidget->GetRestartButtonRect(Rect) && InsideRect(Rect))
 							{
 								bHoverRestart = true;
+							}
+							else if (MenuWidget->GetMainMenuButtonRect(Rect) && InsideRect(Rect))
+							{
+								bHoverMainMenu = true;
 							}
 						}
 					}
@@ -1272,6 +1357,11 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		{
 			UE_LOG(LogTemp, Log, TEXT("EllicArena: left trigger UI restart (slot=%d)"), ArenaSlot);
 			RequestRestartMatch();
+		}
+		else if (bHoverMainMenu)
+		{
+			RequestMainMenu();
+			return;
 		}
 		else if (bCanCalibrate)
 		{
@@ -1401,17 +1491,6 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 		}
 	}
 
-#if PLATFORM_ANDROID
-	if (!bPassthroughRequested && GetNetMode() == NM_Client)
-	{
-		const int32 R = UPICOXRHMDFunctionLibrary::PXR_SetSeeThroughBackground(true);
-		if (R == 0)
-		{
-			bPassthroughRequested = true;
-		}
-	}
-#endif
-
 	// ---- Optional command-line auto-test driver (does nothing in normal play) ----
 	if (!AutoSide.IsEmpty() && ArenaSlot >= 0)
 	{
@@ -1477,27 +1556,6 @@ void AEllicArenaPlayerController::UpdateLocalClientInput(APawn* P, AEllicArenaGa
 
 void AEllicArenaPlayerController::UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds)
 {
-	if (GS && GS->bBossMode)
-	{
-		// В Boss-режиме ПК-хост — чистый сервер-наблюдатель: старое меню старта/стопа арены не показываем,
-		// на экране остаются камера арены и строки состояния из AEllicBossGameMode.
-		if (ServerStatusWidget)
-		{
-			ServerStatusWidget->RemoveFromParent();
-			ServerStatusWidget = nullptr;
-		}
-		if (bShowMouseCursor)
-		{
-			bShowMouseCursor = false;
-			SetInputMode(FInputModeGameOnly());
-		}
-		if (!bLoggedHostStatus)
-		{
-			bLoggedHostStatus = true;
-			UE_LOG(LogTemp, Log, TEXT("EllicArena: Boss PC server host view active (non-playing server, waiting for headset client)"));
-		}
-		return;
-	}
 	if (!ServerStatusWidget)
 	{
 		ServerStatusWidget = CreateWidget<UEllicServerStatusWidget>(this, UEllicServerStatusWidget::StaticClass());
@@ -1561,6 +1619,10 @@ void AEllicArenaPlayerController::Tick(float DeltaSeconds)
 		return;
 	}
 
+#if PLATFORM_ANDROID
+	UpdatePassthrough(DeltaSeconds);
+#endif
+
 	APawn* P = GetPawn();
 	if (!P)
 	{
@@ -1570,6 +1632,21 @@ void AEllicArenaPlayerController::Tick(float DeltaSeconds)
 	{
 		P->SetActorLocationAndRotation(PendingTeleportLocation, PendingTeleportRotation, false, nullptr, ETeleportType::TeleportPhysics);
 		bHasPendingTeleport = false;
+	}
+	if (bPendingBossPlacement)
+	{
+		BossPlacementDelay -= DeltaSeconds;
+		USceneComponent* Camera = FindPawnComponent(P, TEXT("Camera"));
+		if (BossPlacementDelay <= 0.0f && Camera)
+		{
+			const FVector Offset = Camera->GetComponentLocation() - P->GetActorLocation();
+			if (Offset.ContainsNaN()) return;
+			const FVector Location = BossPlacementFloor - FVector(Offset.X, Offset.Y, 0.0f);
+			P->SetActorLocation(Location, false, nullptr, ETeleportType::TeleportPhysics);
+			SetViewTargetWithBlend(P, 0.0f);
+			bPendingBossPlacement = false;
+			ServerBossPlaced(Location, Camera->GetComponentLocation());
+		}
 	}
 	if (!bLocalUiInitialized)
 	{
@@ -1595,6 +1672,48 @@ void AEllicArenaPlayerController::RequestRestartMatch()
 	ServerRestartMatch();
 }
 
+FString AEllicArenaPlayerController::GetBossRoundPhase() const
+{
+	if (const AEllicBossGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicBossGameMode>() : nullptr)
+	{
+		return GM->GetBossPhase();
+	}
+	if (const AEllicBossVisuals* Vis = CachedBossVisuals.Get())
+	{
+		return Vis->GetCabinState().Phase;
+	}
+	return TEXT("lobby");
+}
+
+void AEllicArenaPlayerController::RequestOpenBossHall()
+{
+	if (AEllicBossGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicBossGameMode>() : nullptr)
+	{
+		GM->OpenHall();
+	}
+}
+
+void AEllicArenaPlayerController::RequestMainMenu()
+{
+	if (!IsLocalController()) return;
+	if (UEllicHeadsetJoinSubsystem* Join = GetGameInstance()->GetSubsystem<UEllicHeadsetJoinSubsystem>()) Join->CancelJoining();
+	// Leave only this machine's session; returning on a headset must not reset other participants.
+	auto Travel = [WeakThis = TWeakObjectPtr<AEllicArenaPlayerController>(this)](FName, bool)
+	{
+		if (AEllicArenaPlayerController* PC = WeakThis.Get())
+		{
+			UGameplayStatics::OpenLevel(PC, FName(TEXT("/Game/levels/menu")));
+		}
+	};
+	IOnlineSubsystem* Online = IOnlineSubsystem::Get();
+	IOnlineSessionPtr Sessions = Online ? Online->GetSessionInterface() : nullptr;
+	if (!Sessions.IsValid() || !Sessions->GetNamedSession(NAME_GameSession)
+		|| !Sessions->DestroySession(NAME_GameSession, FOnDestroySessionCompleteDelegate::CreateLambda(Travel)))
+	{
+		Travel(NAME_GameSession, false);
+	}
+}
+
 void AEllicArenaPlayerController::RequestSetArenaCenter(const FVector& Center)
 {
 	ServerSetArenaCenter(Center);
@@ -1607,6 +1726,11 @@ void AEllicArenaPlayerController::RequestSetArenaCenterFromLeftHand(const FVecto
 
 void AEllicArenaPlayerController::RequestServerStartMatch()
 {
+	if (AEllicBossGameMode* Boss = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicBossGameMode>() : nullptr)
+	{
+		Boss->SendControlAction(Boss->GetBossPhase() == TEXT("results") ? TEXT("restart_round") : TEXT("start"));
+		return;
+	}
 	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
 	{
 		GM->HandleServerStartMatch();
@@ -1615,6 +1739,11 @@ void AEllicArenaPlayerController::RequestServerStartMatch()
 
 void AEllicArenaPlayerController::RequestServerStopMatch()
 {
+	if (AEllicBossGameMode* Boss = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicBossGameMode>() : nullptr)
+	{
+		Boss->SendControlAction(Boss->GetBossPhase() == TEXT("results") ? TEXT("back_to_lobby") : TEXT("abort"));
+		return;
+	}
 	if (AEllicArenaGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicArenaGameMode>() : nullptr)
 	{
 		GM->HandleServerStopMatch();
@@ -1713,6 +1842,7 @@ void AEllicArenaPlayerController::ServerUpdateLeftPose_Implementation(FVector Ha
 	ServerHeadRotation = HeadRotation;
 	bHasServerLeftPose = true;
 	bHasServerHeadPose = true;
+	LastServerHeadPoseAt = FPlatformTime::Seconds();
 
 	const FTransform HandTransform(HandRotation, HandLocation, FVector::OneVector);
 	const FTransform RobotTransform = MakeRobotTransform(HeadLocation, HeadRotation);
@@ -1756,6 +1886,31 @@ void AEllicArenaPlayerController::ClientTeleportPawn_Implementation(FVector Loca
 		PendingTeleportLocation = Location;
 		PendingTeleportRotation = Rotation;
 	}
+}
+
+void AEllicArenaPlayerController::ClientPlaceBossPawn_Implementation(FVector FloorLocation)
+{
+	BossPlacementFloor = FloorLocation;
+	BossPlacementDelay = 0.5f; // Let the headset tracking origin settle after map travel.
+	bPendingBossPlacement = true;
+}
+
+void AEllicArenaPlayerController::ServerBossPlaced_Implementation(FVector PawnLocation, FVector HeadLocation)
+{
+	const AEllicArenaGameState* GS = GetWorld() ? GetWorld()->GetGameState<AEllicArenaGameState>() : nullptr;
+	if (!GS || !GS->bBossMode || !GetPawn() || PawnLocation.ContainsNaN() || HeadLocation.ContainsNaN()
+		|| PawnLocation.SizeSquared() > FMath::Square(1000000.0f)
+		|| FVector::Dist2D(HeadLocation, GS->ArenaCenter) > 1200.0f) return;
+	GetPawn()->SetActorLocation(PawnLocation, false, nullptr, ETeleportType::TeleportPhysics);
+	bHeadsetReady = true;
+	ForceNetUpdate();
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: headset #%d placement acknowledged head=(%.0f,%.0f,%.0f)"), ArenaSlot + 1, HeadLocation.X, HeadLocation.Y, HeadLocation.Z);
+}
+
+void AEllicArenaPlayerController::ServerRecoverHeadset_Implementation()
+{
+	if (AEllicBossGameMode* GM = GetWorld() ? GetWorld()->GetAuthGameMode<AEllicBossGameMode>() : nullptr)
+		GM->RecoverHeadset(this);
 }
 
 bool AEllicArenaPlayerController::ServerEllicTestFire_Validate()

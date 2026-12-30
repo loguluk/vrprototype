@@ -25,6 +25,7 @@ void AEllicArenaGameState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>&
 	DOREPLIFETIME(AEllicArenaGameState, bSlot0Connected);
 	DOREPLIFETIME(AEllicArenaGameState, bSlot1Connected);
 	DOREPLIFETIME(AEllicArenaGameState, bBossMode);
+	DOREPLIFETIME(AEllicArenaGameState, BossHeadsets);
 	DOREPLIFETIME(AEllicArenaGameState, ArenaCenter);
 	DOREPLIFETIME(AEllicArenaGameState, PopupSerial);
 	DOREPLIFETIME(AEllicArenaGameState, PopupSlot);

@@ -15,6 +15,9 @@ namespace EllicArenaStyle
 	/** Creates a self-lit textured material instance from /Game/ELLIC/Materials/M_EllicUnlitTexture. */
 	VRPROTOTYPE_API UMaterialInstanceDynamic* MakeTextureMID(UObject* Outer, UTexture2D* Texture);
 
+	/** Drops cached base-material pointers so they are reloaded (used after PICO pause/resume). */
+	VRPROTOTYPE_API void ResetMaterialCache();
+
 	VRPROTOTYPE_API UStaticMesh* CubeMesh();
 	VRPROTOTYPE_API UStaticMesh* SphereMesh();
 	VRPROTOTYPE_API UStaticMesh* CylinderMesh();

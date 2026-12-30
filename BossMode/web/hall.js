@@ -16,28 +16,28 @@
     ['crew_goal_override', 'Цель экипажа вручную (0 = авто)', 'number'],
   ];
   const BALANCE_FIELDS = [
-    ['armor_per_hunter', 'Броня на охотника'],
-    ['hull_base', 'Базовая прочность корпуса на охотника'],
+    ['armor_per_hunter', 'Броня на пешего стрелка'],
+    ['hull_base', 'Прочность ELLIC на пешего стрелка'],
     ['hull_turret_penalty', 'Поправка за турель'],
-    ['hull_min_per_hunter', 'Нижний предел корпуса на охотника'],
-    ['crew_goal_per_hunter', 'Цель экипажа на охотника'],
-    ['hunter_hp', 'Здоровье охотника'],
-    ['hunter_ammo_start', 'Патроны охотника на старте'],
-    ['hunter_ammo_max', 'Максимум патронов охотника'],
+    ['hull_min_per_hunter', 'Минимум корпуса на пешего стрелка'],
+    ['crew_goal_per_hunter', 'Цель ELLIC на пешего стрелка'],
+    ['hunter_hp', 'Здоровье пешего стрелка'],
+    ['hunter_ammo_start', 'Патроны пешего стрелка на старте'],
+    ['hunter_ammo_max', 'Магазин пешего стрелка'],
     ['crew_ammo_start', 'Патроны орудия на старте'],
     ['crew_ammo_max', 'Вместимость магазина орудия'],
     ['fire_interval', 'Интервал между выстрелами, с'],
-    ['hunter_respawn', 'Возрождение охотника, с'],
+    ['hunter_respawn', 'Возрождение пешего стрелка, с'],
     ['hunter_protect', 'Защита после возрождения, с'],
     ['pickup_cooldown', 'Перезарядка точки подбора, с'],
     ['box_cooldown', 'Перезарядка коробки для орудия, с'],
-    ['box_ammo', 'Патронов за попадание в коробку'],
+    ['box_ammo', 'Патронов за коробку (наезд / попадание)'],
     ['armor_regen_delay', 'Задержка регенерации брони, с'],
     ['armor_regen_rate', 'Регенерация брони в секунду'],
     ['boss_speed', 'Скорость ELLIC, м/с'],
     ['boss_turn_speed', 'Поворот ELLIC, °/с'],
-    ['hunter_speed', 'Скорость охотника, м/с'],
-    ['hunter_turn_speed', 'Поворот охотника, °/с'],
+    ['hunter_speed', 'Скорость пешего стрелка, м/с'],
+    ['hunter_turn_speed', 'Поворот пешего стрелка, °/с'],
     ['turret_count', 'Число турелей на ELLIC'],
     ['move_window', 'Окно подтверждения движения, с'],
     ['move_threshold', 'Порог движения корпуса, м'],
@@ -110,7 +110,8 @@
     else if (ph === 'results') title = `Раунд ${state.round} завершён`;
     $('hallTitle').textContent = title;
     const connected = (state.players || []).filter(p => p.online).length;
-    $('hallSub').textContent = `Игроков на связи: ${connected} · ${B.modeLabel(state.game_mode)}` + (state.phase === 'paused' && state.pause_reason ? ` · ПАУЗА: ${state.pause_reason}` : '');
+    const headsets = (state.machines || []).filter(m => m.headset_number && m.connected).length;
+    $('hallSub').textContent = `Телефонов: ${connected} · Шлемов: ${headsets} · ${B.modeLabel(state.game_mode)}` + (state.phase === 'paused' && state.pause_reason ? ` · ПАУЗА: ${state.pause_reason}` : '');
     const hn = $('hallNotice');
     const loopback = /^(127\.|localhost$|0\.0\.0\.0$)/.test(op.network.address || '');
     if (loopback) {
@@ -153,8 +154,8 @@
       <div class="small muted">BossMode/server.py и карта Unreal работают на ПК; телефоны и шлем — только клиенты</div>
       <div class="small">Сеть: <b>${B.esc(op.config.wifi_ssid)}</b> (${B.esc(op.config.wifi_security)})</div>
       <div class="small">Адрес страницы: <b>${B.esc(op.network.game_url)}</b></div>
-      <div class="small">Пилот (vrPrototype Unreal / ПК-симулятор): ${op.sim_enabled ? (op.sim_connected ? `<span class="chip crew">${op.sim_source === 'unreal' ? 'Unreal на связи' : 'симулятор на связи'}</span>` : '<span class="chip hunters">не подключён</span>') : 'выключен'}</div>
-      <div class="small" style="margin-top:4px">Пеших охотников: <b>${prev.P}</b> · Занятых турелей: <b>${prev.T}</b></div>
+      <div class="small">Шлемы: ${(state.machines || []).filter(m => m.headset_number).map(m => `<span class="chip ${m.connected ? 'crew' : 'hunters'}">№ ${m.headset_number} → ${B.esc(m.name)} · ${m.connected ? 'на связи' : 'нет связи'}</span>`).join(' ') || 'ждём подключение по Y слева'}</div>
+      <div class="small" style="margin-top:4px">Пеших стрелков: <b>${prev.P}</b> · Занятых турелей: <b>${prev.T}</b></div>
       <div class="small">Броня: <b>${prev.armor}</b> · Корпус: <b>${prev.hull}</b> · Всего: <b>${prev.total}</b> · Цель экипажа: <b>${prev.goal}</b></div>
       <div class="small muted" style="margin-top:4px">${B.modeLabel(state.game_mode)} · ${state.game_mode === 'timed' ? 'длительность ' + Math.round(op.config.round_seconds) + ' с' : 'до победы'}</div>
     </div>`;
@@ -174,11 +175,11 @@
     // Подключились без роли
     html += `<div class="machineCard"><h2>Подключились (без роли): ${unassigned.length}</h2>`;
     if (!unassigned.length) html += `<div class="small muted">Все подключённые уже выбрали роль.</div>`;
-    for (const p of unassigned) html += `<span class="hunterChip">${B.avatarHTML(p, null, 'sm', state.meta)}<b>${B.esc(myName(p))}</b><span class="small muted">${B.esc((state.meta.heroes.find(h => h.id === p.hero) || {}).name || '')}</span></span>`;
+    for (const p of unassigned) html += `<span class="hunterChip">${B.avatarHTML(p, null, 'sm', state.meta)}<b>${B.esc(myName(p))}</b></span>`;
     html += `</div>`;
     // Охотники
     html += `<div class="machineCard"><h2>Пешие стрелки: ${hunters.length}</h2>`;
-    if (!hunters.length) html += `<div class="small muted">Пока никто не выбрал роль охотника. Нужен хотя бы один.</div>`;
+    if (!hunters.length) html += `<div class="small muted">Нужен хотя бы один пеший стрелок.</div>`;
     for (const p of hunters) html += `<span class="hunterChip">${B.avatarHTML(p, 'hunters', 'sm', state.meta)}<b>${B.esc(myName(p))}</b></span>`;
     html += `</div>`;
     html += `</div>`;
@@ -186,13 +187,14 @@
   }
   function renderBattleHud() {
     const c = state.combat; if (!c) return;
-    const m = c.machine, mode = c.mode || state.game_mode, goal = c.goal || 0;
+    const mode = c.mode || state.game_mode, goal = c.goal || 0;
     let top = '';
     if (mode === 'timed') top += `<div class="battleStat"><div class="k">Осталось времени</div><div class="v">${B.fmtTime(c.time_left)}</div></div>`;
     else top += `<div class="battleStat"><div class="k">Цель экипажа по урону</div><div class="v">${c.crew_score} / ${goal}</div></div>`;
     top += `<div class="battleStat" style="border-color:#38bdf8"><div class="k team-crew">Урон экипажа</div><div class="v team-crew">${c.crew_score}</div></div>`;
-    top += `<div class="battleStat" style="border-color:#fb923c"><div class="k team-hunters">Урон охотников</div><div class="v team-hunters">${c.hunter_score}</div></div>`;
-    top += `<div class="battleStat" style="min-width:210px"><div class="k">Броня ELLIC</div><div class="hpbar"><i style="width:${Math.max(0, m.armor / Math.max(1, m.max_armor) * 100)}%;background:#38bdf8"></i></div><div class="small">${m.armor} / ${m.max_armor}</div><div class="k" style="margin-top:4px">Корпус ELLIC</div><div class="hpbar"><i style="width:${Math.max(0, m.hull / Math.max(1, m.max_hull) * 100)}%;background:#f59e0b"></i></div><div class="small">${m.hull} / ${m.max_hull}</div></div>`;
+    top += `<div class="battleStat" style="border-color:#fb923c"><div class="k team-hunters">Урон пеших стрелков</div><div class="v team-hunters">${c.hunter_score}</div></div>`;
+    for (const m of (c.machines || [c.machine])) {
+    top += `<div class="battleStat" style="min-width:210px"><div class="k">${B.esc(m.name)} · шлем № ${m.headset_number || '—'}</div><div class="k">Броня</div><div class="hpbar"><i style="width:${Math.max(0, m.armor / Math.max(1, m.max_armor) * 100)}%;background:#38bdf8"></i></div><div class="small">${m.armor} / ${m.max_armor}</div><div class="k" style="margin-top:4px">Корпус</div><div class="hpbar"><i style="width:${Math.max(0, m.hull / Math.max(1, m.max_hull) * 100)}%;background:#f59e0b"></i></div><div class="small">${m.hull} / ${m.max_hull}</div></div>`;
     top += `<div class="battleStat"><div class="k">ELLIC</div><div class="v" style="font-size:18px">${m.moving ? 'едет' : 'стоит'}</div><div class="small muted">${B.esc(m.pilot ? myName(m.pilot) : '—')}</div></div>`;
     // турели
     let tt = `<div class="battleStat"><div class="k">Орудия</div><div class="small">Основное: ${m.pilot_mag}/${m.pilot_max_mag}</div>`;
@@ -202,8 +204,9 @@
     }
     tt += `</div>`;
     top += tt;
+    }
     const alive = (c.hunters || []).filter(h => h.alive && !h.inactive).length;
-    top += `<div class="battleStat"><div class="k">Охотники</div><div class="v" style="font-size:18px">${alive} / ${(c.hunters || []).length} живы</div></div>`;
+    top += `<div class="battleStat"><div class="k">Пешие стрелки</div><div class="v" style="font-size:18px">${alive} / ${(c.hunters || []).length} живы</div></div>`;
     setHTML('battleTop', top);
     // лента событий
     const evs = (state.events || []).slice(-7).reverse();
@@ -227,12 +230,17 @@
         ${fromHistory ? `<button id="closeHistory" class="ghost">Закрыть просмотр</button>` : ''}
       </div>
       <div class="resReason">Раунд ${res.round} · ${B.esc(res.reason)}</div>
-      <div class="resScore"><span class="team-crew">Экипаж ELLIC: ${res.crew_score}</span> &nbsp;—&nbsp; <span class="team-hunters">Охотники: ${res.hunters_score}</span></div>
+      <div class="resScore"><span class="team-crew">ELLIC: ${res.crew_score}</span> &nbsp;—&nbsp; <span class="team-hunters">Пешие стрелки: ${res.hunters_score}</span></div>
+      ${!fromHistory ? '<div class="opBtnRow"><button data-result-action="restart_round" class="primary">▶ НОВЫЙ РАУНД — тот же состав</button><button data-result-action="back_to_lobby" class="blue">← На начальный экран / изменить состав</button></div><div class="small muted">Новый раунд начнётся с отсчёта 3-2-1. Перезапуск приложения не нужен.</div>' : ''}
       <div class="card"><table class="resTable"><tr><th>Место</th><th>Аватар</th><th>Позывной</th><th>Роль</th><th style="text-align:right">Урон</th></tr>${rows}</table></div>
       <div class="card"><div class="small muted">Следующий пилот</div>${np ? `<div class="row" style="margin-top:6px">${B.avatarHTML(np, 'crew', '', state.meta)}<b style="font-size:18px">${B.esc(myName(np))}</b><span class="small muted">ожидает подтверждения оператора</span></div>` : '<div class="muted">Оператор выберет пилота в панели справа</div>'}</div>
     </div>`;
     const ov = $('resultsOverlay');
-    if (cache['results'] !== html) { cache['results'] = html; ov.innerHTML = html; const btn = $('closeHistory'); if (btn) btn.addEventListener('click', () => { historyViewRound = null; renderAll(); }); }
+    if (cache['results'] !== html) {
+      cache['results'] = html; ov.innerHTML = html;
+      const btn = $('closeHistory'); if (btn) btn.addEventListener('click', () => { historyViewRound = null; renderAll(); });
+      ov.querySelectorAll('[data-result-action]').forEach(el => el.addEventListener('click', () => opAction({ type: el.dataset.resultAction })));
+    }
   }
   function esc(s) { return B.esc(s); }
 
@@ -244,6 +252,10 @@
       return `<label>${B.esc(label)} <input data-cfg="${k}" data-type="number" type="number" step="any" style="width:82px"></label>`;
     }).join('');
     $('opDynamic').innerHTML = `
+      <div class="opSection"><h3>УПРАВЛЕНИЕ РАУНДОМ</h3>
+        <div class="opBtnRow"><button id="opNewRound" class="primary">▶ НОВЫЙ РАУНД</button><button id="opHome" class="blue">← Начальный экран / состав</button></div>
+        <div class="small muted">После окончания: «Новый раунд» — играть тем же составом; «Начальный экран» — изменить роли. Приложение закрывать не нужно.</div>
+      </div>
       <div class="opSection"><h3>СЕТЬ И QR</h3>
         <label>Сетевой адрес ПК <select id="cfgAddress"></select></label>
         <label>Wi-Fi сеть <input id="cfgWifiSsid" style="width:150px"></label>
@@ -334,6 +346,8 @@
     });
     // кнопки боя
     $('opStart').addEventListener('click', () => opAction({ type: 'start' }));
+    $('opNewRound').addEventListener('click', () => opAction({ type: state.phase === 'results' ? 'restart_round' : 'start' }));
+    $('opHome').addEventListener('click', () => opAction({ type: 'back_to_lobby' }));
     $('opPause').addEventListener('click', () => opAction({ type: 'pause', reason: 'Пауза оператора' }));
     $('opResume').addEventListener('click', () => opAction({ type: 'resume' }));
     $('opAbort').addEventListener('click', () => { if (confirm('Прервать бой без присуждения победы?')) opAction({ type: 'abort' }); });
@@ -448,11 +462,11 @@
     const phaseText = ph === 'lobby' ? 'Лобби' : ph === 'countdown' ? ('Отсчёт ' + Math.ceil(state.countdown || 0)) : ph === 'playing' ? ('Бой, раунд ' + state.round) : ph === 'paused' ? ('ПАУЗА: ' + state.pause_reason) : ('Результаты раунда ' + state.round);
     setHTML('opPhaseLine', `Фаза: <b>${B.esc(phaseText)}</b> · раунд ${state.round} · ${B.modeLabel(state.game_mode)}<br>Пилот на связи: <b>${state.machines.some(m => m.pilot && m.pilot.online) ? 'да' : 'нет'}</b>`);
     setHTML('opSimStatus', op.sim_enabled ? (op.sim_connected ? `<span class="chip crew">${op.sim_source === 'unreal' ? 'пилот vrPrototype (Unreal) на связи' : 'ПК-симулятор на связи'}</span>` : '<span class="chip hunters">пилот не подключён</span>') : '<span class="chip hunters">выключен</span>');
-    const btns = { opStart: ph === 'lobby', opPause: ph === 'playing', opResume: ph === 'paused', opAbort: ph === 'playing' || ph === 'paused' || ph === 'countdown' };
+    const btns = { opNewRound: ph === 'lobby' || ph === 'results', opHome: ph === 'results', opStart: ph === 'lobby', opPause: ph === 'playing', opResume: ph === 'paused', opAbort: ph === 'playing' || ph === 'paused' || ph === 'countdown' };
     for (const id in btns) { const el = $(id); if (el) el.disabled = !btns[id]; }
     // preview
     const pv = op.preview;
-    setHTML('opPreview', `Предварительный расчёт: пеших P = <b>${pv.P}</b>, занятых турелей T = <b>${pv.T}</b> → Броня <b>${pv.armor}</b>, Корпус <b>${pv.hull}</b> (${pv.hull_per_hunter} на охотника), всего <b>${pv.total}</b>, цель экипажа <b>${pv.goal}</b>`);
+    setHTML('opPreview', `Предварительный расчёт: пеших стрелков P = <b>${pv.P}</b>, занятых турелей T = <b>${pv.T}</b> → Броня <b>${pv.armor}</b>, Корпус <b>${pv.hull}</b> (${pv.hull_per_hunter} на пешего стрелка), всего <b>${pv.total}</b>, цель ELLIC <b>${pv.goal}</b>`);
     // машины
     const playersOnline = (state.players || []).filter(p => p.online);
     let mh = '';
@@ -488,7 +502,7 @@
       }
       sel += `</select>`;
       const customBtn = pl.avatar === 'custom' ? `<button class="ghost small" data-op="clear_avatar" data-pid="${pl.id}">Снять фото</button>` : '';
-      ph2 += `<div class="row" style="padding:4px 0;border-bottom:1px dashed #22314e;flex-wrap:nowrap">${B.avatarHTML(pl, B.teamOfRole(pl.role), 'sm', state.meta)}<div class="grow" style="min-width:0"><div style="font-weight:700;overflow:hidden;text-overflow:ellipsis">${B.esc(myName(pl))} ${pl.online ? '' : '<span class="badge">офлайн</span>'}</div><div class="small muted">${B.esc((state.meta.heroes.find(h => h.id === pl.hero) || {}).name || '')}</div></div>${customBtn}${sel}</div>`;
+      ph2 += `<div class="row" style="padding:4px 0;border-bottom:1px dashed #22314e;flex-wrap:nowrap">${B.avatarHTML(pl, B.teamOfRole(pl.role), 'sm', state.meta)}<div class="grow" style="min-width:0"><div style="font-weight:700;overflow:hidden;text-overflow:ellipsis">${B.esc(myName(pl))} ${pl.online ? '' : '<span class="badge">офлайн</span>'}</div></div>${customBtn}${sel}</div>`;
     }
     if (!ph2) ph2 = '<div class="small muted">Пока никто не подключился.</div>';
     setHTML('opPlayers', ph2);
@@ -612,6 +626,7 @@
     }
     // ???????, ??????? ?????? ??? ????????? ?? ?????: ?????? ??????? ??????? ? ????? ???????
     (map.boxes || []).forEach((b, bi) => {
+      if (b.ready === false) return;
       const s = Math.max(9, sc * 0.62);
       ctx.fillStyle = '#facc15'; roundRect(ctx, X(b.x) - s / 2, Y(b.y) - s / 2, s, s, 2); ctx.fill();
       ctx.strokeStyle = '#7c2d12'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -620,6 +635,7 @@
     });
     const pulse = 0.85 + 0.15 * Math.sin((ts || 0) / 260);
     (map.pickups || []).forEach((p) => {
+      if (p.ready === false) return;
       const col = p.type === 'open' ? '#22d3ee' : '#22c55e';
       const rr = Math.max(7, sc * 0.48) * pulse;
       ctx.globalAlpha = 0.28; ctx.fillStyle = col; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), rr * 1.35, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
@@ -635,22 +651,6 @@
       ctx.strokeStyle = sh.color || '#fbbf24'; ctx.globalAlpha = Math.max(0.05, 1 - sh.age / 0.28); ctx.lineWidth = Math.max(1.5, sc * 0.07);
       ctx.beginPath(); ctx.moveTo(X(sh.x1), Y(sh.y1)); ctx.lineTo(X(sh.x2), Y(sh.y2)); ctx.stroke(); ctx.globalAlpha = 1;
     }
-    const m = c.machine;
-    // ??????? ??????????? ???????? ????? (VR-??????) ????? ???????? ???????
-    const mkey = c.round + ':' + (m.id || '');
-    if (!hallBossVis || hallBossVis.key !== mkey) {
-      hallBossVis = { key: mkey, x: m.x, y: m.y, yaw: m.yaw };
-    } else {
-      const jump = Math.hypot(m.x - hallBossVis.x, m.y - hallBossVis.y);
-      if (jump > 4.0) { hallBossVis.x = m.x; hallBossVis.y = m.y; hallBossVis.yaw = m.yaw; }
-      else {
-        const k = 0.22;
-        hallBossVis.x += (m.x - hallBossVis.x) * k; hallBossVis.y += (m.y - hallBossVis.y) * k;
-        let dyaw = ((m.yaw - hallBossVis.yaw + 540) % 360) - 180;
-        hallBossVis.yaw += dyaw * k;
-      }
-    }
-    const vx = hallBossVis.x, vy = hallBossVis.y, vyaw = hallBossVis.yaw;
     // ????????
     // Охотники (стрелки) — человекоподобные маркеры с цветом героя, аватаром и полосой HP.
     const hunterLabelRects = [];
@@ -731,6 +731,8 @@
       ctx.globalAlpha = 1;
     }
     // Босс ELLIC — старый VR-игрок (движется из Unreal 20 раз в секунду); уменьшенный значок-мех.
+    for (const m of (c.machines || [c.machine])) {
+    const vx = m.x, vy = m.y, vyaw = m.yaw;
     const mx = X(vx), my = Y(vy), mr = Math.max(8, sc * 0.62);
     const ma = vyaw * Math.PI / 180;
     ctx.save();
@@ -759,7 +761,7 @@
     ctx.beginPath(); ctx.moveTo(mx + Math.cos(ma) * mr * 0.9, my + Math.sin(ma) * mr * 0.9); ctx.lineTo(mx + Math.cos(ma) * mr * 2.6, my + Math.sin(ma) * mr * 2.6); ctx.stroke();
     ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(mx + Math.cos(ma) * mr * 2.6, my + Math.sin(ma) * mr * 2.6, Math.max(2.5, mr * 0.22), 0, Math.PI * 2); ctx.fill();
     const crew = [];
-    if (m.pilot) crew.push({ p: m.pilot, text: 'Пилот' });
+    if (m.pilot) crew.push({ p: m.pilot, text: m.name });
     for (const t of (m.turrets || [])) if (t.active !== false && t.profile) {
       crew.push({ p: t.profile, text: 'Турель ' + (t.seat + 1) });
       const ta = t.yaw * Math.PI / 180;
@@ -784,6 +786,7 @@
       ctx.fillStyle = '#7dd3fc'; ctx.fillText(lbl, lx, ly - cr - 3);
       B.drawAvatar(ctx, it.p, lx, ly, cr, 'crew', state.meta);
     });
+    }
   }
   function frame(ts) {
     if (state && (state.phase === 'playing' || state.phase === 'paused' || state.phase === 'results')) drawHall(ts);

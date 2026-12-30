@@ -26,17 +26,24 @@ public:
 	AEllicArenaPlayerController();
 
 	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
 	int32 ArenaSlot = -1;
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
+	bool bHeadsetReady = false;
+	FString HeadsetDeviceId; // Server-side login option; not a network address.
 
 	void SetArenaSlot(int32 InSlot) { ArenaSlot = InSlot; }
 	int32 GetArenaSlot() const { return ArenaSlot; }
 
 	void RequestSelectSide(EEllicSide Side);
 	void RequestRestartMatch();
+	void RequestMainMenu();
+	void RequestOpenBossHall();
+	FString GetBossRoundPhase() const;
 	void RequestSetArenaCenter(const FVector& Center);
 	void RequestSetArenaCenterFromLeftHand(const FVector& FallbackCenter, bool bFallbackValid, const FVector& AimDirection);
 
@@ -78,6 +85,12 @@ public:
 
 	UFUNCTION(Client, Reliable)
 	void ClientTeleportPawn(FVector Location, FRotator Rotation);
+	UFUNCTION(Client, Reliable)
+	void ClientPlaceBossPawn(FVector FloorLocation);
+	UFUNCTION(Server, Reliable)
+	void ServerBossPlaced(FVector PawnLocation, FVector HeadLocation);
+	UFUNCTION(Server, Reliable)
+	void ServerRecoverHeadset();
 
 	UFUNCTION(Server, Reliable, WithValidation)
 	void ServerEllicTestFire();
@@ -104,6 +117,8 @@ private:
 	void EnsureLocalUi();
 	void DisableOldVrUi(APawn* InPawn);
 	void UpdateLocalClientInput(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);
+	void UpdatePassthrough(float DeltaSeconds);
+	void HandleAppEnteredForeground();
 	void UpdateHostStatus(AEllicArenaGameState* GS, float DeltaSeconds);
 	void UpdateLocalCabin(APawn* Pawn);
 	void UpdateBossCabinHud(APawn* InPawn, AEllicArenaGameState* GS, float DeltaSeconds);
@@ -200,6 +215,7 @@ private:
 	FRotator ServerHeadRotation = FRotator::ZeroRotator;
 	bool bHasServerLeftPose = false;
 	bool bHasServerHeadPose = false;
+	double LastServerHeadPoseAt = -1000.0;
 	bool bServerBossFireHeld = false;
 	float PoseSyncTimer = 0.0f;
 	float BossFireSyncTimer = 0.0f;
@@ -227,9 +243,15 @@ private:
 	bool bPreviewShown = false;
 	FVector CalibPoint = FVector::ZeroVector;
 	bool bPassthroughRequested = false;
+	bool bLoggedPassthroughFailure = false;
+	float PassthroughCheckTimer = 0.0f;
+	FDelegateHandle ForegroundDelegateHandle;
 	bool bHasPendingTeleport = false;
 	FVector PendingTeleportLocation = FVector::ZeroVector;
 	FRotator PendingTeleportRotation = FRotator::ZeroRotator;
+	bool bPendingBossPlacement = false;
+	float BossPlacementDelay = 0.0f;
+	FVector BossPlacementFloor = FVector::ZeroVector;
 
 	// Movement-based ammo: every ~3 m travelled on the arena adds +1 round (max 10).
 	// Standing still grants nothing. The legacy VRPawn AMMO variable is used for actual shooting/HUD.

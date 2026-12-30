@@ -26,7 +26,9 @@ public class vrPrototype : ModuleRules
             "PICOXRHMD",
             "PXRPlugin",
             "HTTP",
-            "Json"
+            "Json",
+            "Sockets",
+            "Networking"
         });
 
         // Uncomment if you are using online features

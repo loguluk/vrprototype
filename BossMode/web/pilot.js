@@ -1,14 +1,17 @@
 (function () {
   'use strict';
   const B = window.Boss, $ = id => document.getElementById(id);
+  // Шаг поворота уменьшен в 3 раза (было 1.0): при коротком нажатии мехбот больше не «перепрыгивает»
+  // через цель, а плавно доводит прицел (макс. скорость ~30°/с вместо 90°/с).
+  const TURN_STEP = 1 / 3;
   let state = null, keys = { fwd: 0, turn: 0, fire: false };
   let canvas, ctx;
   function keyDown(ev) {
     const k = ev.code || ev.key;
     if (['KeyW', 'ArrowUp', 'w', 'ц', 'W'].includes(k) || ev.key === 'w' || ev.key === 'W' || ev.key === 'ц' || ev.key === 'Ц') keys.fwd = 1;
     if (['KeyS', 'ArrowDown', 's', 'ы', 'S'].includes(k) || ev.key === 's' || ev.key === 'S' || ev.key === 'ы' || ev.key === 'Ы') keys.fwd = -1;
-    if (['KeyA', 'ArrowLeft', 'a', 'ф', 'A'].includes(k) || ev.key === 'a' || ev.key === 'A' || ev.key === 'ф' || ev.key === 'Ф') keys.turn = -1;
-    if (['KeyD', 'ArrowRight', 'd', 'в', 'D'].includes(k) || ev.key === 'd' || ev.key === 'D' || ev.key === 'в' || ev.key === 'В') keys.turn = 1;
+    if (['KeyA', 'ArrowLeft', 'a', 'ф', 'A'].includes(k) || ev.key === 'a' || ev.key === 'A' || ev.key === 'ф' || ev.key === 'Ф') keys.turn = -TURN_STEP;
+    if (['KeyD', 'ArrowRight', 'd', 'в', 'D'].includes(k) || ev.key === 'd' || ev.key === 'D' || ev.key === 'в' || ev.key === 'В') keys.turn = TURN_STEP;
     if (k === 'Space' || ev.key === ' ') { keys.fire = true; ev.preventDefault(); }
     if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(k)) ev.preventDefault();
   }
@@ -55,16 +58,24 @@
     }
     // припасы, автоматически размещённые сервером
     (map.boxes || []).forEach((b, bi) => {
+      if (b.ready === false) return;
       ctx.fillStyle = '#facc15'; ctx.fillRect(X(b.x) - sc * 0.3, Y(b.y) - sc * 0.3, sc * 0.6, sc * 0.6);
       ctx.fillStyle = '#111827'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.34))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(String.fromCharCode(65 + bi), X(b.x), Y(b.y));
     });
     for (const p of (map.pickups || [])) {
+      if (p.ready === false) continue;
       ctx.fillStyle = p.type === 'open' ? '#22d3ee' : '#22c55e'; ctx.beginPath(); ctx.arc(X(p.x), Y(p.y), sc * 0.3, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#062016'; ctx.font = `bold ${Math.max(8, Math.round(sc * 0.28))}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(p.label, X(p.x), Y(p.y));
     }
     const c = state.combat;
     if (c) {
       const m = c.machine;
+      for (const other of (c.machines || []).filter(x => x.id !== m.id)) {
+        ctx.fillStyle = other.hull > 0 ? '#38bdf8' : '#64748b';
+        ctx.beginPath(); ctx.arc(X(other.x), Y(other.y), Math.max(8, sc * 0.62), 0, Math.PI * 2); ctx.fill();
+        ctx.font = 'bold 12px system-ui,sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText(other.name, X(other.x), Y(other.y) - sc);
+      }
       // охотники (человечки сверху: голова, корпус, ноги; без «парящих» кружков)
       const meta = state.meta || { avatars: [], heroes: [] };
       const hSz = Math.max(8, sc * 0.62);
@@ -120,6 +131,24 @@
         ctx.fillStyle = '#7dd3fc'; ctx.fillText(it.text, lx, rowY - cr - 3);
         ctx.restore();
       });
+    }
+    // трассировки выстрелов (трассы живут 0.28 с, координаты в метрах сетки)
+    for (const sh of (state.shots || [])) {
+      if (sh.age > 0.28) continue;
+      const fade = Math.max(0.05, 1 - sh.age / 0.28);
+      ctx.save();
+      ctx.globalAlpha = fade;
+      ctx.strokeStyle = sh.color || '#38bdf8';
+      ctx.lineWidth = Math.max(2, sc * 0.11);
+      ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(X(sh.x1), Y(sh.y1)); ctx.lineTo(X(sh.x2), Y(sh.y2)); ctx.stroke();
+      ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = Math.max(1, sc * 0.035);
+      ctx.beginPath(); ctx.moveTo(X(sh.x1), Y(sh.y1)); ctx.lineTo(X(sh.x2), Y(sh.y2)); ctx.stroke();
+      if (sh.hit) {
+        ctx.fillStyle = '#fff7d6';
+        ctx.beginPath(); ctx.arc(X(sh.x2), Y(sh.y2), Math.max(3, sc * 0.2) * (0.6 + fade * 0.6), 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
     }
   }
   async function poll() {

@@ -45,6 +45,8 @@ public:
 	/** true в режиме «Босс против зала» (копия BossArena); на клиенте по нему включается масштаб робота 0.72 и босс-логика. */
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
 	bool bBossMode = false;
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
+	TArray<bool> BossHeadsets;
 
 	UPROPERTY(Replicated, BlueprintReadOnly, Category = "ELLIC|Arena")
 	FVector ArenaCenter = EllicArenaConst::DefaultCenter();
@@ -69,7 +71,13 @@ public:
 	EEllicSide GetSide(int32 Slot) const { return Slot == 0 ? Side0 : (Slot == 1 ? Side1 : EEllicSide::None); }
 	bool IsConnected(int32 Slot) const { return Slot == 0 ? bSlot0Connected : (Slot == 1 ? bSlot1Connected : false); }
 	bool IsSideTaken(EEllicSide Side, int32 ExceptSlot = -1) const;
-	int32 NumConnectedPlayers() const { return (bSlot0Connected ? 1 : 0) + (bSlot1Connected ? 1 : 0); }
+	int32 NumConnectedPlayers() const
+	{
+		if (!bBossMode) return (bSlot0Connected ? 1 : 0) + (bSlot1Connected ? 1 : 0);
+		int32 Count = 0;
+		for (bool Connected : BossHeadsets) if (Connected) ++Count;
+		return Count;
+	}
 	static int32 OtherSlot(int32 Slot) { return Slot == 0 ? 1 : 0; }
 
 	FVector GetSpawnLocation(int32 Slot) const;

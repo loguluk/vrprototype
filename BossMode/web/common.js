@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
   const TEAM_COLOR = { crew: '#38bdf8', hunters: '#fb923c' };
-  const TEAM_NAME = { crew: 'Экипаж ELLIC', hunters: 'Охотники', draw: 'Ничья' };
+  const TEAM_NAME = { crew: 'ELLIC', hunters: 'Пешие стрелки', draw: 'Ничья' };
   const imgCache = {};
 
   async function postJSON(url, body) {
@@ -87,7 +87,7 @@
     sec = Math.max(0, Math.ceil(sec || 0));
     return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
   }
-  function winnerLabel(w) { return w === 'crew' ? 'ПОБЕДА ЭКИПАЖА ELLIC' : (w === 'hunters' ? 'ПОБЕДА ОХОТНИКОВ' : 'НИЧЬЯ'); }
+  function winnerLabel(w) { return w === 'crew' ? 'ПОБЕДА ELLIC' : (w === 'hunters' ? 'ПОБЕДА ПЕШИХ СТРЕЛКОВ' : 'НИЧЬЯ'); }
   function playBeep(freq, dur) {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;

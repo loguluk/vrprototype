@@ -49,9 +49,7 @@ AVATARS = [
 ]
 AVATAR_MAP = {a['id']: a for a in AVATARS}
 HEROES = [
-    {'id': 'iskra', 'name': 'Искра', 'role': 'Штурмовик', 'color': '#ff8a3d', 'weapon': 'Плазма-карабин'},
-    {'id': 'veter', 'name': 'Ветер', 'role': 'Разведчик', 'color': '#4fd1c5', 'weapon': 'Лёгкий автомат'},
-    {'id': 'grom', 'name': 'Гром', 'role': 'Тяжёлый', 'color': '#a78bfa', 'weapon': 'Дробовик'},
+    {'id': 'iskra', 'name': 'Стрелок', 'role': 'Пеший стрелок', 'color': '#ff8a3d', 'weapon': 'Орудие'},
 ]
 HERO_MAP = {h['id']: h for h in HEROES}
 
@@ -63,8 +61,9 @@ DEFAULT_CONFIG = {
     'advertise_address': '', 'mode': 'timed', 'round_seconds': 180.0,
     'crew_goal_override': 0, 'armor_per_hunter': 2.0, 'hull_base': 10.0,
     'hull_turret_penalty': 1.0, 'hull_min_per_hunter': 4.0, 'crew_goal_per_hunter': 10.0,
-    'hunter_hp': 2, 'hunter_ammo_start': 3, 'hunter_ammo_max': 6,
-    'crew_ammo_start': 3, 'crew_ammo_max': 6, 'fire_interval': 0.4,
+    'hunter_hp': 2, 'hunter_ammo_start': 1, 'hunter_ammo_max': 1,
+    'crew_ammo_start': 2, 'crew_ammo_max': 2, 'fire_interval': 0.4,
+    'ammo_defaults_version': 1,
     'hunter_respawn': 10.0, 'hunter_protect': 2.0, 'pickup_cooldown': 8.0,
     'box_cooldown': 5.0, 'box_ammo': 3, 'armor_regen_delay': 3.0, 'armor_regen_rate': 1.0,
     'boss_speed': 3.2, 'boss_turn_speed': 90.0, 'hunter_speed': 3.2, 'hunter_turn_speed': 120.0,
@@ -74,7 +73,7 @@ DEFAULT_CONFIG = {
 BOOL_KEYS = {'custom_avatars_enabled', 'sim_pilot_enabled'}
 STRING_KEYS = {'wifi_ssid', 'wifi_password', 'wifi_security', 'advertise_address', 'mode'}
 INT_KEYS = {'hunter_hp', 'hunter_ammo_start', 'hunter_ammo_max', 'crew_ammo_start', 'crew_ammo_max',
-            'crew_goal_override', 'box_ammo', 'turret_count'}
+            'crew_goal_override', 'box_ammo', 'turret_count', 'ammo_defaults_version'}
 
 def clamp(v, lo, hi):
     return max(lo, min(hi, v))
@@ -134,7 +133,15 @@ def load_config():
     cfg = dict(DEFAULT_CONFIG)
     try:
         with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
-            cfg = coerce_config(json.load(f))
+            saved = json.load(f)
+            # Upgrade only the old default 3/6 magazines, once; keep operator-customised values.
+            if not saved.get('ammo_defaults_version'):
+                for prefix, size in (('crew', 2), ('hunter', 1)):
+                    if (saved.get(prefix + '_ammo_start'), saved.get(prefix + '_ammo_max')) == (3, 6):
+                        saved[prefix + '_ammo_start'] = size
+                        saved[prefix + '_ammo_max'] = size
+                saved['ammo_defaults_version'] = 1
+            cfg = coerce_config(saved)
     except Exception:
         pass
     return cfg
@@ -174,6 +181,8 @@ TREES = [(ARENA_CX, ARENA_CY - 15.5), (ARENA_CX, ARENA_CY + 15.5)]
 # в HTML-карту, обзор зала, виды с телефонов и мост Unreal (там они отрисовываются).
 CREW_BOXES = []
 PICKUPS = []
+CREW_BOX_COUNT = 12
+PICKUPS_PER_TYPE = 6
 
 def clamp_to_radius(x, y, max_r):
     dx, dy = x - ARENA_CX, y - ARENA_CY
@@ -187,7 +196,7 @@ def dist_to_center(x, y):
     return math.hypot(x - ARENA_CX, y - ARENA_CY)
 
 def generate_supplies(seed=None):
-    """Автоматически расставить коробки экипажа (-4 шт.) и точки подбора охотников (4+1, 4+3) на круге."""
+    """12 коробок ELLIC и 12 точек патронов пеших стрелков, с общим видимым респауном."""
     rng = random.Random(seed) if seed is not None else random.Random()
 
     def place(rmin, rmax, min_other, others, extra_checks=None):
@@ -211,17 +220,18 @@ def generate_supplies(seed=None):
 
     placed = []
     boxes = []
-    for i, name in enumerate(('A', 'B', 'C', 'D')):
-        x, y = place(4.0, 7.7, 2.8, placed)
+    for i in range(CREW_BOX_COUNT):
+        name = chr(ord('A') + i)
+        x, y = place(4.0, 7.7, 1.8, placed)
         boxes.append({'id': 'b%d' % i, 'name': 'Коробка %s' % name, 'x': x, 'y': y})
     pickups = []
     # +1 (зелёные) — ближе к краю круга; +3 (голубые) — ближе к центру/боссу.
-    for i in range(4):
-        x, y = place(6.4, 8.7, 1.8, placed, [lambda px, py: all(math.hypot(px - bx[0], py - bx[1]) >= 1.3 for bx in placed[:4])])
+    for i in range(PICKUPS_PER_TYPE):
+        x, y = place(6.4, 8.7, 1.4, placed)
         pickups.append({'id': 'p%d' % i, 'type': 'safe', 'amount': 1, 'label': '+1', 'x': x, 'y': y})
-    for i in range(4):
-        x, y = place(2.6, 5.4, 1.8, placed, [lambda px, py: all(math.hypot(px - bx[0], py - bx[1]) >= 1.3 for bx in placed[:4])])
-        pickups.append({'id': 'p%d' % (4 + i), 'type': 'open', 'amount': 3, 'label': '+3', 'x': x, 'y': y})
+    for i in range(PICKUPS_PER_TYPE):
+        x, y = place(2.6, 5.4, 1.4, placed)
+        pickups.append({'id': 'p%d' % (PICKUPS_PER_TYPE + i), 'type': 'open', 'amount': 3, 'label': '+3', 'x': x, 'y': y})
     CREW_BOXES[:] = boxes
     PICKUPS[:] = pickups
     return boxes, pickups
@@ -266,7 +276,7 @@ STATE = {
     'lock': threading.RLock(),
     'config': load_config(),
     'profiles': {}, 'order_next': 1, 'pid_next': 1,
-    'machines': [], 'machine_next': 1,
+    'machines': [], 'machine_next': 1, 'headsets': {},
     'phase': 'lobby', 'countdown': 0.0, 'round': 0,
     'round_start': None, 'roles_open': True,
     'pre_round': None, 'combat': None, 'results': None, 'history': [],
@@ -327,9 +337,86 @@ def find_profile(pid):
 
 def active_machine():
     for m in STATE['machines']:
+        if m.get('headset_id') and pilot_link_ok(m):
+            return m
+    for m in STATE['machines']:
         if m.get('pilot'):
             return m
     return STATE['machines'][0] if STATE['machines'] else None
+
+def machine_link(m):
+    if m and m.get('headset_id'):
+        return STATE['headsets'].get(m['headset_id'], {})
+    return STATE['sim']
+
+def combat_machines(c):
+    return c.get('machines', [c['machine']])
+
+def machine_context(c, m):
+    """A weapon/movement view; shared hunters, supplies and ranking belong to the round."""
+    return dict(c, machine=m, _root=c.get('_root', c))
+
+def headset_pose(data, bounds=None):
+    """Called only by the local Unreal host. Device IDs survive travel and reconnect."""
+    hid = str(data.get('headset_id', ''))[:64]
+    if not hid or not all(ch.isalnum() or ch in '-_' for ch in hid):
+        raise ValueError('bad headset id')
+    number = int(data.get('headset_number', 0))
+    if not 1 <= number <= 1024:
+        raise ValueError('bad headset number')
+    link = STATE['headsets'].get(hid)
+    if not link:
+        m = next((m for m in STATE['machines'] if not m.get('headset_id') and m.get('pilot') in (None, 'sim')), None)
+        if not m:
+            m = new_machine(pilot=None)
+            STATE['machines'].append(m)
+        link = {'machine_id': m['id'], 'streams': 0}
+        STATE['headsets'][hid] = link
+        m['headset_id'] = hid
+        m['pilot'] = 'headset:' + hid
+        add_event('Шлем № %d → %s' % (number, m['name']), 'info')
+    m = find_machine(link['machine_id'])
+    if not m:
+        raise ValueError('headset machine removed')
+    link.update(number=number, connected=bool(data.get('connected', True)), source='unreal',
+                last_cmd=now_t(), pose_ts=now_t(), pose_x=float(data.get('x', m['x'])),
+                pose_y=float(data.get('y', m['y'])), pose_yaw=float(data.get('yaw', 0.0)),
+                fire=bool(data.get('fire', False)), body_bounds=bounds, forward=0.0, turn=0.0)
+    m['headset_number'] = number
+    m['connected'] = link['connected']
+    # A restarted Unreal host can assign numbers in a different join order. Retired
+    # slots must not shadow a live pilot's cabin state or appear as a duplicate number.
+    if link['connected']:
+        for other_id, other in STATE['headsets'].items():
+            if other_id != hid and other.get('number') == number:
+                other.update(connected=False, fire=False, number=0)
+                old_machine = find_machine(other['machine_id'])
+                if old_machine:
+                    old_machine.update(connected=False, headset_number=0)
+                for round_state in (STATE.get('combat'), STATE.get('pre_round')):
+                    if round_state:
+                        for old in combat_machines(round_state):
+                            if old['mid'] == other['machine_id']:
+                                old['headset_number'] = 0
+    if link['connected'] and m.get('pilot') in (None, 'sim'):
+        m['pilot'] = 'headset:' + hid
+    cur = STATE['combat'] if STATE['phase'] in ('playing', 'paused') else STATE['pre_round']
+    if cur:
+        entry = next((x for x in combat_machines(cur) if x['mid'] == m['id']), None)
+        if entry is None and link['connected']:
+            entry = make_combat_machine(m, cur['startup']['cfg'], cur['startup']['P'])
+            cur.setdefault('machines', [cur['machine']]).append(entry)
+        if entry:
+            old_pilot = entry['pilot']
+            if old_pilot == 'sim' and not cur['startup']['damage'].get(old_pilot, 0):
+                cur['startup']['participants'] = [p for p in cur['startup']['participants'] if p['pid'] != old_pilot]
+                cur['startup']['order'].pop(old_pilot, None)
+                cur['startup']['damage'].pop(old_pilot, None)
+            entry['pilot'] = m['pilot']
+            entry['pilot_profile'] = pilot_public(m)
+            entry['headset_number'] = number
+            add_machine_participants(cur, entry)
+    return m
 
 def pick_std_avatar():
     for a in AVATARS:
@@ -393,6 +480,16 @@ def sim_profile_public(m):
 def pilot_public(m):
     if not m or not m.get('pilot'):
         return None
+    if m.get('headset_id'):
+        link = machine_link(m)
+        person = find_profile(m['pilot'])
+        if person:
+            public = profile_public(person)
+            public.update(is_unreal=True, source='unreal', headset_number=link.get('number', 0))
+            return public
+        return dict(sim_profile_public(m), id=m['pilot'], name='Пилот · шлем № %d' % link.get('number', 0),
+                    num=link.get('number', 0), online=bool(link.get('connected')), is_sim=False,
+                    is_unreal=True, source='unreal')
     if m['pilot'] == 'sim':
         return sim_profile_public(m)
     p = find_profile(m['pilot'])
@@ -709,6 +806,36 @@ def qr_svg(text):
 # ---------------------------------------------------------------------------
 # Бой: старт, тик, выстрелы
 # ---------------------------------------------------------------------------
+def make_combat_machine(machine, cfg, P, turrets=None):
+    if turrets is None:
+        turrets = [{'seat': i, 'pid': pid, 'profile': profile_public(find_profile(pid)), 'yaw': machine['yaw'],
+                    'mag': cfg['crew_ammo_start'], 'max_mag': cfg['crew_ammo_max'],
+                    'fire': False, 'last_shot': -99.0, 'need_release': False, 'active': True}
+                   for i, pid in enumerate(machine['turrets']) if pid and find_profile(pid) and find_profile(pid).get('online')]
+    armor = cfg['armor_per_hunter'] * P
+    hull = P * max(cfg['hull_min_per_hunter'], cfg['hull_base'] - cfg['hull_turret_penalty'] * len(turrets))
+    return {
+        'mid': machine['id'], 'name': machine['name'], 'x': machine['x'], 'y': machine['y'], 'yaw': machine['yaw'],
+        'headset_number': machine.get('headset_number', 0),
+        'moving': False, 'armor': armor, 'max_armor': armor, 'hull': hull, 'max_hull': hull,
+        'pilot': machine['pilot'], 'pilot_profile': pilot_public(machine),
+        'pilot_mag': cfg['crew_ammo_start'], 'pilot_max_mag': cfg['crew_ammo_max'],
+        'pilot_last_shot': -99.0, 'pilot_fire': False, 'pilot_need_release': False,
+        'turrets': turrets, 'boxes_cd': {}, 'last_damage_time': -99.0, 'regen_acc': 0.0,
+        'move_hist': [(now_t(), machine['x'], machine['y'])], 'armor_broken_alerted': False,
+    }
+
+def add_machine_participants(c, m):
+    startup = c['startup']
+    people = [(m['pilot'], 'pilot', 'Пилот · ' + m['name'], m['pilot_profile'])]
+    people += [(t['pid'], 'turret', '%s · турель %d' % (m['name'], t['seat'] + 1), t['profile']) for t in m['turrets']]
+    for pid, role, label, profile in people:
+        if not profile or any(p['pid'] == pid for p in startup['participants']):
+            continue
+        startup['participants'].append({'pid': pid, 'team': 'crew', 'role': role, 'label': label, 'profile': profile})
+        startup['order'][pid] = profile.get('num', 0)
+        startup['damage'].setdefault(pid, 0)
+
 def build_round_start(machine):
     cfg = STATE['config']
     hunters = []
@@ -740,11 +867,7 @@ def build_round_start(machine):
     goal = cfg['crew_goal_override'] or cfg['crew_goal_per_hunter'] * P
     pilot = machine.get('pilot')
     pilot_prof = None
-    if pilot == 'sim':
-        pilot_prof = sim_profile_public(machine)
-    else:
-        pp = find_profile(pilot)
-        pilot_prof = profile_public(pp) if pp else None
+    pilot_prof = pilot_public(machine)
     if not pilot_prof:
         return None, 'Пилот не найден'
     damage = {}
@@ -778,18 +901,7 @@ def build_round_start(machine):
             'input_ts': 0.0, 'pickup_ready': [0.0] * len(PICKUPS), 'respawn_spawn': None,
             'need_release': False, 'moving': False, 'turn_vel': 0.0,
         })
-    machine_entry = {
-        'mid': machine['id'], 'name': machine['name'], 'x': machine['x'], 'y': machine['y'], 'yaw': machine['yaw'],
-        'moving': False, 'armor': armor, 'max_armor': armor, 'hull': hull, 'max_hull': hull,
-        'pilot': pilot, 'pilot_profile': pilot_prof,
-        'pilot_mag': cfg['crew_ammo_start'], 'pilot_max_mag': cfg['crew_ammo_max'],
-        'pilot_last_shot': -99.0, 'pilot_fire': False, 'pilot_need_release': False,
-        'turrets': turrets,
-        'boxes_cd': {},
-        'last_damage_time': -99.0, 'regen_acc': 0.0,
-        'move_hist': [(now_t(), machine['x'], machine['y'])],
-        'armor_broken_alerted': False,
-    }
+    machine_entry = make_combat_machine(machine, cfg, P, turrets)
     startup = {
         'mode': cfg['mode'], 'duration': cfg['round_seconds'], 'goal': goal,
         'armor': armor, 'hull': hull, 'armor_per_hunter': cfg['armor_per_hunter'],
@@ -797,14 +909,24 @@ def build_round_start(machine):
         'participants': participants, 'order': order, 'damage': damage,
         'cfg': copy.deepcopy(cfg),
     }
-    return {'machine': machine_entry, 'hunters': combat_hunters, 'startup': startup,
+    result = {'machine': machine_entry, 'machines': [machine_entry], 'hunters': combat_hunters, 'startup': startup,
+            'boxes_ready': [0.0] * len(CREW_BOXES), 'pickups_ready': [0.0] * len(PICKUPS),
             'crew_score': 0, 'hunter_score': 0, 'time_left': cfg['round_seconds'],
             'paused': False, 'pause_reason': '', 'goal': goal, 'mode': cfg['mode'],
-            'round': STATE['round'] + 1}, None
+            'round': STATE['round'] + 1}
+    for other in STATE['machines']:
+        if other is not machine and other.get('headset_id') and pilot_link_ok(other):
+            entry = make_combat_machine(other, cfg, P)
+            result['machines'].append(entry)
+            add_machine_participants(result, entry)
+    return result, None
 
 def pilot_link_ok(machine):
     if not machine or not machine.get('pilot'):
         return False
+    if machine.get('headset_id'):
+        link = machine_link(machine)
+        return bool(link.get('connected')) and now_t() - link.get('last_cmd', 0.0) <= 5.0
     if not STATE['config'].get('sim_pilot_enabled', True):
         # без симулятора считаем пилота на связи, если телефон онлайн (для реального клиента)
         if machine['pilot'] == 'sim':
@@ -818,9 +940,9 @@ def pilot_link_ok(machine):
     p = find_profile(machine['pilot'])
     return bool(p and p.get('online'))
 
-def start_countdown():
+def start_countdown(allow_results=False):
     with STATE['lock']:
-        if STATE['phase'] != 'lobby':
+        if STATE['phase'] != 'lobby' and not (allow_results and STATE['phase'] == 'results'):
             set_notice('Старт возможен только из лобби')
             return False, 'Старт возможен только из лобби'
         _reconcile_machines()
@@ -832,6 +954,13 @@ def start_countdown():
         if err:
             set_notice(err)
             return False, err
+        STATE['combat'] = None
+        STATE['results'] = None
+        STATE['next_pilot'] = None
+        STATE['skipped'] = set()
+        STATE['hunter_inputs'] = {}; STATE['turret_inputs'] = {}
+        STATE['sim']['fire'] = False
+        STATE['sim']['forward'] = 0.0; STATE['sim']['turn'] = 0.0
         STATE['pre_round'] = pre
         STATE['phase'] = 'countdown'
         STATE['countdown'] = 3.0
@@ -863,10 +992,13 @@ def start_playing():
         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
         h['need_release'] = False
         h['turn_vel'] = 0.0
-    for t in STATE['combat']['machine']['turrets']:
-        t['fire'] = False
-        t['need_release'] = False
-    STATE['combat']['machine']['pilot_need_release'] = False
+    for cm in combat_machines(STATE['combat']):
+        for t in cm['turrets']:
+            t['fire'] = False
+            t['need_release'] = False
+        cm['pilot_need_release'] = False
+    for link in STATE['headsets'].values():
+        link['fire'] = False
     add_event('Бой начался! Раунд %d' % STATE['round'], 'start')
 
 def cancel_countdown(reason='Отсчёт отменён'):
@@ -887,15 +1019,19 @@ def set_pause(reason):
     STATE['phase'] = 'paused'
     c['paused'] = True
     c['pause_reason'] = reason
+    c['supplies_paused_at'] = now_t()
     for h in c['hunters']:
         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
         h['need_release'] = True
         h['turn_vel'] = 0.0
-    for t in c['machine']['turrets']:
-        t['fire'] = False
-        t['need_release'] = True
-    c['machine']['pilot_fire'] = False
-    c['machine']['pilot_need_release'] = True
+    for cm in combat_machines(c):
+        for t in cm['turrets']:
+            t['fire'] = False
+            t['need_release'] = True
+        cm['pilot_fire'] = False
+        cm['pilot_need_release'] = True
+    for link in STATE['headsets'].values():
+        link['fire'] = False
     STATE['hunter_inputs'] = {}
     STATE['turret_inputs'] = {}
     STATE['sim']['fire'] = False
@@ -906,25 +1042,37 @@ def resume_game():
     if STATE['phase'] != 'paused' or not STATE['combat']:
         return False, 'Игра не на паузе'
     m = active_machine()
-    if not pilot_link_ok(m):
-        return False, 'Пилот ещё не на связи'
+    if not any(pilot_link_ok(find_machine(cm['mid'])) for cm in combat_machines(STATE['combat']) if cm['hull'] > 0):
+        return False, 'Пилоты ещё не на связи'
     c = STATE['combat']
     if not any((not h['inactive'] and STATE['profiles'].get(h['pid'], {}).get('online', False)) for h in c['hunters']):
-        return False, 'Ни один охотник не на связи'
+        return False, 'Ни один пеший стрелок не на связи'
     STATE['paused'] = False
     STATE['pause_reason'] = ''
     c['paused'] = False
     c['pause_reason'] = ''
     STATE['phase'] = 'playing'
+    paused_at = c.pop('supplies_paused_at', None)
+    if paused_at is not None:
+        shift = max(0.0, now_t() - paused_at)
+        for field in ('boxes_ready', 'pickups_ready'):
+            c[field] = [t + shift if t > paused_at else t for t in c.get(field, [])]
+        for cm in combat_machines(c):
+            cm['boxes_cd'] = {key: t + shift if t > paused_at else t for key, t in cm['boxes_cd'].items()}
+        for h in c['hunters']:
+            h['pickup_ready'] = [t + shift if t > paused_at else t for t in h['pickup_ready']]
     STATE['sim']['fire'] = False
     for h in c['hunters']:
         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
         h['need_release'] = True
         h['turn_vel'] = 0.0
-    for t in c['machine']['turrets']:
-        t['fire'] = False
-        t['need_release'] = True
-    c['machine']['pilot_need_release'] = True
+    for cm in combat_machines(c):
+        for t in cm['turrets']:
+            t['fire'] = False
+            t['need_release'] = True
+        cm['pilot_need_release'] = True
+    for link in STATE['headsets'].values():
+        link['fire'] = False
     add_event('Игра продолжена', 'info')
     return True, ''
 
@@ -934,10 +1082,9 @@ def finish_round(winner, reason):
         return
     startup = c['startup']
     # раунд завершён: отмечаем пилота-участника в круге
-    pilot = c['machine']['pilot']
-    if pilot and pilot != 'sim':
-        p = find_profile(pilot)
-        if p:
+    for machine in combat_machines(c):
+        pilot = machine['pilot']
+        if pilot and find_profile(pilot):
             STATE['piloted_cycle'].add(pilot)
     # рейтинг
     parts = startup['participants']
@@ -1122,6 +1269,7 @@ def finish_event():
         STATE['sim']['turn'] = 0.0
         STATE['machine_next'] = 1
         STATE['machines'] = [new_machine()]
+        STATE['headsets'] = {}
         generate_supplies()
         STATE['notice'] = 'Мероприятие завершено. Профили, аватары и результаты очищены.'
         STATE['notice_until'] = now_t() + 5.0
@@ -1142,23 +1290,116 @@ def weapon_mag_set(c, key, val):
             if ('t%d' % t['seat']) == key:
                 t['mag'] = val
 
-def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
-    cfg = c['startup']['cfg']
+def crew_mag_get(c, weapon_key):
     m = c['machine']
     if weapon_key == 'pilot':
-        mag = m['pilot_mag']; max_mag = m['pilot_max_mag']
+        return m['pilot_mag'], m['pilot_max_mag']
+    t = next((tt for tt in m['turrets'] if ('t%d' % tt['seat']) == weapon_key), None)
+    if not t:
+        return None, None
+    return t['mag'], t['max_mag']
+
+def crew_mag_set(c, weapon_key, val):
+    m = c['machine']
+    if weapon_key == 'pilot':
+        m['pilot_mag'] = val
     else:
         t = next((tt for tt in m['turrets'] if ('t%d' % tt['seat']) == weapon_key), None)
-        if not t:
-            return
-        mag = t['mag']; max_mag = t['max_mag']
+        if t:
+            t['mag'] = val
+
+def supply_time(c):
+    return c.get('supplies_paused_at', now_t())
+
+def supply_ready(c, field, idx):
+    return supply_time(c) >= c[field][idx]
+
+def supplies_for_map(items, c, field):
+    now = supply_time(c) if c else now_t()
+    deadlines = c[field] if c else [0.0] * len(items)
+    return [dict(item, ready=now >= deadlines[i], respawn_in=round(max(0.0, deadlines[i] - now), 2))
+            for i, item in enumerate(items)]
+
+def crew_refill_box(c, weapon_key, owner_name, bi, consume=True):
+    """После пополнения коробка исчезает у всех до респауна."""
+    cfg = c['startup']['cfg']
+    m = c['machine']
+    if not (0 <= bi < len(CREW_BOXES)) or not supply_ready(c, 'boxes_ready', bi):
+        return False
+    mag, max_mag = crew_mag_get(c, weapon_key)
+    if mag is None or mag >= max_mag:
+        return False
+    key = '%s:%d' % (weapon_key, bi)
+    now = now_t()
+    if now >= m['boxes_cd'].get(key, 0.0):
+        new_mag = min(max_mag, mag + cfg['box_ammo'])
+        crew_mag_set(c, weapon_key, new_mag)
+        m['boxes_cd'][key] = now + cfg['box_cooldown']
+        if consume:
+            c['boxes_ready'][bi] = now + cfg['box_cooldown']
+        add_event('%s: коробка → %d/%d патронов' % (owner_name, new_mag, max_mag), 'refill', 'crew')
+        return True
+    return False
+
+def crew_collect_boxes(c, bounds):
+    """Наезд мешем ELLIC на ящик: пополняет орудия без выстрела, один раз за въезд."""
+    m = c['machine']
+    inside = set()
+    if bounds is not None:
+        x0, y0, x1, y1 = bounds
+        # Корпус ящика в Unreal: 46x46 см. Проверяем его проекцию на пол, а не камеру шлема.
+        for bi, box in enumerate(CREW_BOXES):
+            if x0 <= box['x'] + 0.23 and x1 >= box['x'] - 0.23 and y0 <= box['y'] + 0.23 and y1 >= box['y'] - 0.23:
+                inside.add(bi)
+    entered = inside - set(m.get('body_boxes_inside', []))
+    m['body_boxes_inside'] = sorted(inside)
+    weapons = [('pilot', m['pilot_profile']['name'] if m['pilot_profile'] else 'Пилот')]
+    weapons += [('t%d' % t['seat'], (t.get('profile') or {}).get('name', 'Турель'))
+                for t in m['turrets'] if t.get('active', True) and t.get('pid')]
+    for bi in sorted(entered):
+        if not supply_ready(c, 'boxes_ready', bi):
+            continue
+        collected = False
+        for key, name in weapons:
+            mag, max_mag = crew_mag_get(c, key)
+            if mag is not None and mag < max_mag and now_t() >= m['boxes_cd'].get('%s:%d' % (key, bi), 0.0):
+                collected = crew_refill_box(c, key, name, bi, consume=False) or collected
+        if collected:
+            c['boxes_ready'][bi] = now_t() + c['startup']['cfg']['box_cooldown']
+
+def crew_hit_hunter(c, h, owner_pid, owner_name):
+    """Попадание орудия экипажа в охотника: защита, урон 1 (не больше текущего HP), события."""
+    cfg = c['startup']['cfg']
+    now = now_t()
+    if now < h['protect_until']:
+        add_event('%s: щит пешего стрелка %s держит удар' % (owner_name, h['name']), 'shield', 'crew')
+        return False
+    if h['hp'] > 0 and h['alive']:
+        dealt = min(1, h['hp'])
+        h['hp'] -= dealt
+        c.get('_root', c)['crew_score'] += dealt
+        c['startup']['damage'][owner_pid] = c['startup']['damage'].get(owner_pid, 0) + dealt
+        if h['hp'] <= 0:
+            h['alive'] = False
+            h['respawn_at'] = now + cfg['hunter_respawn']
+            h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
+            h['need_release'] = True
+            h['turn_vel'] = 0.0
+            add_event('%s сбил %s (возрождение через %.1f с)' % (owner_name, h['name'], cfg['hunter_respawn']), 'hit', 'crew')
+        else:
+            add_event('%s попал в %s (HP %d)' % (owner_name, h['name'], h['hp']), 'hit', 'crew')
+        return True
+    return False
+
+def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
+    m = c['machine']
+    mag, max_mag = crew_mag_get(c, weapon_key)
+    if mag is None:
+        return
     ammo_before = mag
     if mag > 0:
         mag -= 1
-        if weapon_key == 'pilot':
-            m['pilot_mag'] = mag
-        else:
-            t['mag'] = mag
+        crew_mag_set(c, weapon_key, mag)
     ang = math.radians(yaw)
     dx, dy = math.cos(ang), math.sin(ang)
     best_kind = None; best_obj = None; best_dist = 1e9
@@ -1176,6 +1417,8 @@ def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
         if perp <= 0.62 and ahead < best_dist:
             best_dist = ahead; best_kind = 'hunter'; best_obj = h
     for bi, box in enumerate(CREW_BOXES):
+        if not supply_ready(c, 'boxes_ready', bi):
+            continue
         vx, vy = box['x'] - x, box['y'] - y
         ahead = vx * dx + vy * dy
         if ahead < 0.2:
@@ -1190,41 +1433,64 @@ def crew_fire(c, weapon_key, owner_pid, owner_name, x, y, yaw):
     if best_kind == 'box':
         bi, box = best_obj
         add_shot(x, y, box['x'], box['y'], '#facc15', True)
-        key = '%s:%d' % (weapon_key, bi)
-        if now_t() >= m['boxes_cd'].get(key, 0.0):
-            new_mag = min(max_mag, mag + cfg['box_ammo'])
-            if weapon_key == 'pilot':
-                m['pilot_mag'] = new_mag
-            else:
-                t['mag'] = new_mag
-            m['boxes_cd'][key] = now_t() + cfg['box_cooldown']
-            add_event('%s: коробка → %d/%d патронов' % (owner_name, new_mag, max_mag), 'refill', 'crew')
-        else:
-            add_event('%s: коробка на перезарядке (%.1f с)' % (owner_name, max(0.0, m['boxes_cd'][key] - now_t())), 'info', 'crew')
+        crew_refill_box(c, weapon_key, owner_name, bi)
         return
     h = best_obj
     add_shot(x, y, h['x'], h['y'], '#38bdf8', True)
     if ammo_before <= 0:
         add_event('%s: пустой магазин — попади по коробке' % owner_name, 'empty', 'crew')
         return
-    if now_t() < h['protect_until']:
-        add_event('%s: щит охотника %s держит удар' % (owner_name, h['name']), 'shield', 'crew')
-        return
-    # урон 1, но не больше текущего HP
-    if h['hp'] > 0 and h['alive']:
-        dealt = min(1, h['hp'])
-        h['hp'] -= dealt
-        c['crew_score'] += dealt
-        c['startup']['damage'][owner_pid] = c['startup']['damage'].get(owner_pid, 0) + dealt
-        if h['hp'] <= 0:
-            h['alive'] = False
-            h['respawn_at'] = now_t() + cfg['hunter_respawn']
-            h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
-            h['need_release'] = True
-            h['turn_vel'] = 0.0
-            add_event('%s сбил %s (возрождение через %.1f с)' % (owner_name, h['name'], cfg['hunter_respawn']), 'hit', 'crew')
-        else:
-            add_event('%s попал в %s (HP %d)' % (owner_name, h['name'], h['hp']), 'hit', 'crew')
+    crew_hit_hunter(c, h, owner_pid, owner_name)
+
+def pilot_shot(data):
+    """Выстрел пилота из Unreal (реальный снаряд-«шарик»): списывает патрон, добавляет трассу и применяет попадание.
+    Вызывается мостом /api/pilot/shot, когда снаряд VRPawn попал в охотника/коробку или завершил полёт."""
+    with STATE['lock']:
+        if STATE['phase'] != 'playing' or not STATE['combat']:
+            return False, 'Сейчас не идёт бой', None
+        c = STATE['combat']
+        hid = str(data.get('headset_id', ''))
+        if hid:
+            link = STATE['headsets'].get(hid)
+            m = next((m for m in combat_machines(c) if link and m['mid'] == link['machine_id']), None)
+            if not m or not pilot_link_ok(find_machine(m['mid'])):
+                return False, 'Шлем не зарегистрирован в раунде', None
+            c = machine_context(c, m)
+        m = c['machine']
+        kind = data.get('hit') if data.get('hit') in ('hunter', 'box', 'miss') else 'miss'
+        if m['hull'] <= 0:
+            return True, '', {'fired': False, 'empty': True, 'ammo': 0, 'hit': False, 'kind': kind}
+        try:
+            x1 = float(data.get('x1', m['x'])); y1 = float(data.get('y1', m['y']))
+            x2 = float(data.get('x2', m['x'])); y2 = float(data.get('y2', m['y']))
+            if not all(math.isfinite(v) for v in (x1, y1, x2, y2)):
+                raise ValueError('nan')
+        except Exception:
+            x1, y1, x2, y2 = m['x'], m['y'], m['x'], m['y']
+        x1 = clamp(x1, -5.0, 37.0); y1 = clamp(y1, -5.0, 29.0)
+        x2 = clamp(x2, -5.0, 37.0); y2 = clamp(y2, -5.0, 29.0)
+        if m['pilot_mag'] <= 0:
+            return True, '', {'fired': False, 'empty': True, 'ammo': 0, 'hit': False, 'kind': kind}
+        m['pilot_mag'] -= 1
+        m['pilot_last_shot'] = now_t()
+        pname = m['pilot_profile']['name'] if m['pilot_profile'] else 'Пилот'
+        owner_pid = m['pilot']
+        add_shot(x1, y1, x2, y2, '#38bdf8', kind != 'miss')
+        res = {'fired': True, 'empty': False, 'ammo': m['pilot_mag'], 'hit': False, 'kind': kind}
+        if kind == 'hunter':
+            hid = data.get('pid')
+            h = next((hh for hh in c['hunters'] if hh['pid'] == hid), None)
+            if h and not h['inactive'] and h['alive']:
+                res['hit'] = crew_hit_hunter(c, h, owner_pid, pname)
+        elif kind == 'box':
+            try:
+                bi = int(data.get('box', -1))
+            except Exception:
+                bi = -1
+            if 0 <= bi < len(CREW_BOXES):
+                res['hit'] = crew_refill_box(c, 'pilot', pname, bi)
+        res['ammo'] = m['pilot_mag']
+        return True, '', res
 
 def hunter_fire(c, h, cfg):
     now = now_t()
@@ -1238,17 +1504,21 @@ def hunter_fire(c, h, cfg):
     h['protect_until'] = 0.0
     ang = math.radians(h['yaw'])
     dx, dy = math.cos(ang), math.sin(ang)
-    m = c['machine']
-    vx, vy = m['x'] - h['x'], m['y'] - h['y']
-    ahead = vx * dx + vy * dy
-    perp = abs(-vx * dy + vy * dx)
     wall_d = ray_to_wall(h['x'], h['y'], h['yaw'])
-    hit = False
-    if ahead > 0.2 and perp <= BOSS_RADIUS and ahead <= wall_d + 0.1:
-        hit = True
+    targets = []
+    for candidate in combat_machines(c):
+        if candidate['hull'] <= 0:
+            continue
+        vx, vy = candidate['x'] - h['x'], candidate['y'] - h['y']
+        ahead = vx * dx + vy * dy
+        perp = abs(-vx * dy + vy * dx)
+        if ahead > 0.2 and perp <= BOSS_RADIUS and ahead <= wall_d + 0.1:
+            targets.append((ahead, candidate))
+    hit = bool(targets)
     if not hit:
         add_shot(h['x'], h['y'], h['x'] + dx * min(wall_d, MAX_SHOT_RANGE), h['y'] + dy * min(wall_d, MAX_SHOT_RANGE), '#fb923c', False)
         return
+    m = min(targets, key=lambda x: x[0])[1]
     add_shot(h['x'], h['y'], m['x'], m['y'], '#f87171', True)
     # урон 1: сначала броня, затем корпус; избыток не считается
     armor_before = m['armor']; hull_before = m['hull']
@@ -1264,10 +1534,12 @@ def hunter_fire(c, h, cfg):
         m['last_damage_time'] = now
         m['regen_acc'] = 0.0
         if m['armor'] > 0 or dmg_armor == 0:
-            add_event('%s попал в ELLIC (броня %.0f, корпус %.0f)' % (h['name'], m['armor'], m['hull']), 'hit', 'hunters')
+            add_event('%s попал в %s (броня %.0f, корпус %.0f)' % (h['name'], m['name'], m['armor'], m['hull']), 'hit', 'hunters')
         if hull_before > 0 and m['hull'] <= 0:
-            finish_round('hunters', 'Корпус ELLIC разрушен')
-            return
+            add_event('%s: корпус разрушен' % m['name'], 'hit', 'hunters')
+            if all(cm['hull'] <= 0 for cm in combat_machines(c)):
+                finish_round('hunters', 'Корпус ELLIC разрушен' if len(combat_machines(c)) == 1 else 'Корпуса всех ELLIC разрушены')
+                return
         if armor_before > 0 and m['armor'] <= 0 and not m['armor_broken_alerted']:
             m['armor_broken_alerted'] = True
             add_event('Броня пробита!', 'alert', 'hunters')
@@ -1275,6 +1547,68 @@ def hunter_fire(c, h, cfg):
 # ---------------------------------------------------------------------------
 # Тик игры
 # ---------------------------------------------------------------------------
+def tick_machine_motion(c, m, sim, dt):
+    cfg = c['startup']['cfg']
+    now = now_t()
+    pose_fresh = bool(sim.get('pose_ts')) and now - sim['pose_ts'] <= 0.75 and bool(sim.get('connected'))
+    if pose_fresh:
+        m['x'], m['y'] = clamp_to_radius(sim['pose_x'], sim['pose_y'], PLAY_RADIUS)
+        m['yaw'] = normalize_deg(sim['pose_yaw'])
+    elif sim.get('connected') and sim.get('source') != 'unreal':
+        fwd = clamp(float(sim.get('forward', 0.0)), -1.0, 1.0)
+        m['yaw'] = normalize_deg(m['yaw'] + clamp(float(sim.get('turn', 0.0)), -1.0, 1.0) * cfg['boss_turn_speed'] * dt)
+        ang = math.radians(m['yaw'])
+        m['x'], m['y'] = clamp_to_radius(m['x'] + math.cos(ang) * fwd * cfg['boss_speed'] * dt,
+                                       m['y'] + math.sin(ang) * fwd * cfg['boss_speed'] * dt, PLAY_RADIUS)
+    hist = m['move_hist']
+    hist.append((now, m['x'], m['y']))
+    while len(hist) > 2 and now - hist[0][0] > cfg['move_window'] + 1.0:
+        hist.pop(0)
+    old = next((p for p in hist if now - p[0] <= cfg['move_window']), hist[0])
+    m['moving'] = math.hypot(m['x'] - old[1], m['y'] - old[2]) >= cfg['move_threshold']
+    lobby = find_machine(m['mid'])
+    if lobby:
+        lobby['x'], lobby['y'], lobby['yaw'] = m['x'], m['y'], m['yaw']
+    bounds = sim.get('body_bounds') if pose_fresh else None
+    if sim.get('source') != 'unreal':
+        bounds = (m['x'] - BOSS_RADIUS, m['y'] - BOSS_RADIUS, m['x'] + BOSS_RADIUS, m['y'] + BOSS_RADIUS)
+    crew_collect_boxes(machine_context(c, m), bounds)
+    if m['moving'] and m['armor'] < m['max_armor'] and now - m['last_damage_time'] >= cfg['armor_regen_delay']:
+        m['regen_acc'] += cfg['armor_regen_rate'] * dt
+        while m['regen_acc'] >= 1.0 and m['armor'] < m['max_armor']:
+            m['armor'] = min(m['max_armor'], m['armor'] + 1.0)
+            m['regen_acc'] -= 1.0
+    elif not m['moving']:
+        m['regen_acc'] = 0.0
+
+def tick_machine_weapons(c, m, sim, dt):
+    if m['hull'] <= 0 or not pilot_link_ok(find_machine(m['mid'])):
+        return
+    now = now_t()
+    cfg = c['startup']['cfg']
+    view = machine_context(c, m)
+    pilot_fire = bool(sim.get('fire', False)) and bool(sim.get('connected')) and now - sim.get('last_cmd', 0.0) <= 0.75
+    if m.get('pilot_need_release'):
+        if not pilot_fire:
+            m['pilot_need_release'] = False
+    elif pilot_fire and now - m['pilot_last_shot'] >= cfg['fire_interval']:
+        m['pilot_last_shot'] = now
+        crew_fire(view, 'pilot', m['pilot'], m['pilot_profile']['name'], m['x'], m['y'], m['yaw'])
+    for t in m['turrets']:
+        prof = find_profile(t['pid'])
+        if not t.get('active', True) or not (prof and prof.get('online')):
+            t['fire'] = False
+            continue
+        ti = STATE['turret_inputs'].get(t['pid'])
+        if ti:
+            t['fire'] = bool(ti.get('fire')) and now - ti.get('ts', 0.0) <= 0.8
+        if t.get('need_release'):
+            if not t['fire']:
+                t['need_release'] = False
+        elif t['fire'] and now - t.get('last_shot', -99.0) >= cfg['fire_interval']:
+            t['last_shot'] = now
+            crew_fire(view, 't%d' % t['seat'], t['pid'], prof['name'], m['x'], m['y'], t['yaw'])
+
 def tick(dt):
     now = now_t()
     # связь с симулятором пилота
@@ -1283,7 +1617,14 @@ def tick(dt):
     # активное потоковое соединение страницы /pilot держит связь даже в фоновой вкладке,
     # когда браузер троттлит таймеры отправки команд
     sim['connected'] = (now - sim['last_cmd'] <= 2.0) or (int(sim.get('streams', 0)) > 0)
-    if sim_was and not sim['connected'] and STATE['phase'] in ('playing', 'paused'):
+    for link in STATE['headsets'].values():
+        if now - link.get('last_cmd', 0.0) > 5.0:
+            link['connected'] = False
+            link['fire'] = False
+        lm = find_machine(link['machine_id'])
+        if lm:
+            lm['connected'] = bool(link['connected'])
+    if sim_was and not sim['connected'] and not any(pilot_link_ok(m) for m in STATE['machines']) and STATE['phase'] in ('playing', 'paused'):
         if STATE['phase'] == 'playing':
             set_pause('Потеря связи с пилотом')
         elif STATE['phase'] == 'paused':
@@ -1314,7 +1655,7 @@ def tick(dt):
                     if hp and hp.get('online'):
                         hunters_left += 1
                 if hunters_left == 0 and STATE['phase'] == 'playing':
-                    set_pause('Все охотники потеряли связь')
+                    set_pause('Все пешие стрелки потеряли связь')
                 for h in c['hunters']:
                     if h['pid'] == p['id']:
                         h['input'] = {'fwd': 0.0, 'turn': 0.0, 'fire': False}
@@ -1344,10 +1685,10 @@ def tick(dt):
                         free_seat_refs(p['id'])
                         p['role'] = None
                         # турель в бою продолжает считаться занятой? освобождаем для следующего раунда
-                        for t in c['machine']['turrets']:
+                        for t in [tt for mm in combat_machines(c) for tt in mm['turrets']]:
                             if t['pid'] == p['id']:
                                 t['active'] = False
-                        for t in c['machine']['turrets']:
+                        for t in [tt for mm in combat_machines(c) for tt in mm['turrets']]:
                             if t['pid'] == p['id']:
                                 t['fire'] = False
                     elif role.get('type') == 'pilot':
@@ -1358,7 +1699,7 @@ def tick(dt):
                     if STATE['phase'] in ('playing', 'paused') and STATE['combat']:
                         cc = STATE['combat']
                         if not any((STATE['profiles'].get(hh['pid']) and STATE['profiles'][hh['pid']].get('online')) for hh in cc['hunters']):
-                            set_notice('Все охотники отключились дольше 15 с. Нажмите «Прервать без победы», чтобы вернуться в лобби.', 15.0)
+                            set_notice('Все пешие стрелки отключились дольше 15 с. Нажмите «Прервать без победы», чтобы вернуться в лобби.', 15.0)
 
     if STATE['phase'] == 'countdown' and STATE['pre_round']:
         # проверяем связь участников; в отсчёте важна свежесть последнего опроса, а не только 3-секундный порог
@@ -1367,10 +1708,10 @@ def tick(dt):
         if ok:
             for part in pre['startup']['participants']:
                 pid = part['pid']
-                if pid == 'sim':
+                if pid == 'sim' or pid.startswith('headset:'):
                     continue
                 p = find_profile(pid)
-                if not (p and p.get('online') and (now - p.get('last_seen', 0.0) <= 1.2)):
+                if not (p and p.get('online') and (now - p.get('last_seen', 0.0) <= 2.0)):
                     ok = False; break
         if not ok:
             cancel_countdown('Участник отключился — отсчёт отменён')
@@ -1405,64 +1746,20 @@ def tick(dt):
             if crew > hun:
                 finish_round('crew', 'Время вышло: экипаж нанёс больше урона')
             elif hun > crew:
-                finish_round('hunters', 'Время вышло: охотники нанесли больше урона')
+                finish_round('hunters', 'Время вышло: пешие стрелки нанесли больше урона')
             else:
                 finish_round('draw', 'Время вышло: ничья по урону')
             return
     # проверка потери пилота / охотников
-    if not pilot_link_ok(active_machine()):
+    if not any(pilot_link_ok(find_machine(cm['mid'])) for cm in combat_machines(c) if cm['hull'] > 0):
         set_pause('Потеря связи с пилотом')
         return
     if not any((STATE['profiles'].get(h['pid']) and STATE['profiles'][h['pid']].get('online')) for h in c['hunters']):
-        set_pause('Все охотники потеряли связь')
+        set_pause('Все пешие стрелки потеряли связь')
         return
-    # --- машина: движение от пилота vrPrototype (Unreal) или ПК-симулятора ---
-    now = now_t()
-    pose_fresh = bool(sim.get('pose_ts')) and (now - float(sim.get('pose_ts', 0.0)) <= 0.35) and bool(sim['connected'])
-    moved = False
-    if pose_fresh:
-        # Абсолютная поза из Unreal: круглый зал, центр (16,12), предел 9 м (900 см), yaw в градусах.
-        px, py = clamp_to_radius(float(sim.get('pose_x', m['x'])), float(sim.get('pose_y', m['y'])), PLAY_RADIUS)
-        moved = math.hypot(px - m['x'], py - m['y']) > 1e-4
-        m['x'], m['y'] = px, py
-        m['yaw'] = normalize_deg(float(sim.get('pose_yaw', m['yaw'])))
-    else:
-        fwd = clamp(float(sim.get('forward', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
-        turn = clamp(float(sim.get('turn', 0.0)), -1.0, 1.0) if sim['connected'] else 0.0
-        m['yaw'] = normalize_deg(m['yaw'] + turn * cfg['boss_turn_speed'] * dt)
-        if abs(fwd) > 0.05:
-            ang = math.radians(m['yaw'])
-            step = fwd * cfg['boss_speed'] * dt
-            ox, oy = m['x'], m['y']
-            # Круглая арена: движение по прямой с удержанием внутри радиуса 9 м (как в Unreal).
-            m['x'], m['y'] = clamp_to_radius(m['x'] + math.cos(ang) * step, m['y'] + math.sin(ang) * step, PLAY_RADIUS)
-            moved = math.hypot(m['x'] - ox, m['y'] - oy) > 1e-5
-    # сглаживание/окно движения
-    hist = m['move_hist']
-    hist.append((now, m['x'], m['y']))
-    win = cfg['move_window']
-    while len(hist) > 2 and now - hist[0][0] > win + 1.0:
-        hist.pop(0)
-    # ищем точку примерно win секунд назад
-    old = hist[0]
-    for item in hist:
-        if now - item[0] <= win:
-            old = item; break
-    dist_win = math.hypot(m['x'] - old[1], m['y'] - old[2])
-    moving = dist_win >= cfg['move_threshold']
-    m['moving'] = moving
-    # синхронизируем позицию/поворот с лобби-записью машины (для следующего раунда и отображения)
-    lobby_m = find_machine(m['mid'])
-    if lobby_m:
-        lobby_m['x'], lobby_m['y'], lobby_m['yaw'] = m['x'], m['y'], m['yaw']
-    # регенерация брони
-    if moving and m['armor'] < m['max_armor'] and now - m['last_damage_time'] >= cfg['armor_regen_delay']:
-        m['regen_acc'] += cfg['armor_regen_rate'] * dt
-        while m['regen_acc'] >= 1.0 and m['armor'] < m['max_armor']:
-            m['armor'] = min(m['max_armor'], m['armor'] + 1.0)
-            m['regen_acc'] -= 1.0
-    elif not moving:
-        m['regen_acc'] = 0.0
+    for cm in combat_machines(c):
+        if cm['hull'] > 0:
+            tick_machine_motion(c, cm, machine_link(find_machine(cm['mid'])), dt)
     # --- охотники ---
     for h in c['hunters']:
         prof = STATE['profiles'].get(h['pid'])
@@ -1483,7 +1780,7 @@ def tick(dt):
                         continue
                     if any((hh is not h and hh['alive'] and math.hypot(hh['x'] - sx, hh['y'] - sy) < 1.0) for hh in c['hunters']):
                         continue
-                    if math.hypot(m['x'] - sx, m['y'] - sy) < 2.5:
+                    if any(cm['hull'] > 0 and math.hypot(cm['x'] - sx, cm['y'] - sy) < 2.5 for cm in combat_machines(c)):
                         continue
                     spawn = (sx, sy); break
                 if spawn is None:
@@ -1536,11 +1833,12 @@ def tick(dt):
             if inside:
                 new_in_zone.add(pi)
                 if pi not in in_zone:
-                    if h['ammo'] < h['max_ammo'] and now >= h['pickup_ready'][pi]:
+                    if h['ammo'] < h['max_ammo'] and now >= h['pickup_ready'][pi] and supply_ready(c, 'pickups_ready', pi):
                         gain = min(pk['amount'], h['max_ammo'] - h['ammo'])
                         if gain > 0:
                             h['ammo'] += gain
                             h['pickup_ready'][pi] = now + cfg['pickup_cooldown']
+                            c['pickups_ready'][pi] = now + cfg['pickup_cooldown']
                             add_event('%s подобрал %+d (патроны %d/%d)' % (h['name'], gain, h['ammo'], h['max_ammo']), 'pickup', 'hunters')
         h['in_zone'] = sorted(new_in_zone)
         # защита после возрождения
@@ -1557,44 +1855,10 @@ def tick(dt):
                 if now - h.get('last_empty_log', -99.0) > 1.0:
                     h['last_empty_log'] = now
                     add_event('%s: пусто — ищи точку подбора' % h['name'], 'empty', 'hunters')
-    # --- орудия экипажа ---
-    # пилот
-    pilot_fire = bool(sim.get('fire', False)) and sim['connected']
-    # Fire is allowed both while standing and while moving; only pause requires a fresh press.
-    if m.get('pilot_need_release'):
-        if not pilot_fire:
-            m['pilot_need_release'] = False
-    elif pilot_fire and now - m['pilot_last_shot'] >= cfg['fire_interval']:
-        m['pilot_last_shot'] = now
-        pname = m['pilot_profile']['name'] if m['pilot_profile'] else 'Пилот'
-        crew_fire(c, 'pilot', m['pilot'], pname, m['x'], m['y'], m['yaw'])
-        if STATE['phase'] != 'playing':
-            return
-    # турели
-    for t in m['turrets']:
-        if t.get('active', True) is False:
-            continue
-        prof = STATE['profiles'].get(t['pid'])
-        if not (prof and prof.get('online')):
-            t['fire'] = False
-            continue
-        ti = STATE['turret_inputs'].get(t['pid'])
-        if ti:
-            if now - ti.get('ts', 0.0) <= 0.8:
-                t['fire'] = bool(ti.get('fire', False))
-            else:
-                t['fire'] = False
-        fire = bool(t.get('fire', False))
-        if t.get('need_release'):
-            if not fire:
-                t['need_release'] = False
-        elif fire and now - t.get('last_shot', -99.0) >= cfg['fire_interval']:
-            t['last_shot'] = now
-            crew_fire(c, 't%d' % t['seat'], t['pid'], prof['name'], m['x'], m['y'], t['yaw'])
-            if STATE['phase'] != 'playing':
-                return
+    for cm in combat_machines(c):
+        tick_machine_weapons(c, cm, machine_link(find_machine(cm['mid'])), dt)
     # --- победа в режиме «До победы» ---
-    if STATE['phase'] == 'playing' and c['mode'] == 'to_win' and c['goal'] > 0 and c['crew_score'] >= c['goal'] and m['hull'] > 0:
+    if STATE['phase'] == 'playing' and c['mode'] == 'to_win' and c['goal'] > 0 and c['crew_score'] >= c['goal'] and any(cm['hull'] > 0 for cm in combat_machines(c)):
         finish_round('crew', 'Экипаж достиг цели по урону')
 
 def loop_worker():
@@ -1619,15 +1883,31 @@ def loop_worker():
 # ---------------------------------------------------------------------------
 # Снимок состояния
 # ---------------------------------------------------------------------------
+def combat_machine_public(mc, ammo_now):
+    lobby = find_machine(mc['mid'])
+    return {
+        'id': mc['mid'], 'name': mc['name'], 'x': round(mc['x'], 2), 'y': round(mc['y'], 2), 'yaw': round(mc['yaw'], 1),
+        'headset_number': mc.get('headset_number', 0), 'connected': pilot_link_ok(lobby),
+        'moving': bool(mc['moving']), 'armor': mc['armor'], 'max_armor': mc['max_armor'],
+        'hull': mc['hull'], 'max_hull': mc['max_hull'], 'pilot': mc['pilot_profile'],
+        'pilot_mag': mc['pilot_mag'], 'pilot_max_mag': mc['pilot_max_mag'],
+        'turrets': [{'seat': t['seat'], 'pid': t['pid'], 'profile': t.get('profile'),
+                     'yaw': round(t.get('yaw', mc['yaw']), 1), 'mag': t.get('mag', 0), 'max_mag': t.get('max_mag', 0),
+                     'active': t.get('active', True)} for t in mc['turrets']],
+        'boxes_cd': {k: max(0.0, round(v - ammo_now, 2)) for k, v in mc['boxes_cd'].items() if v > ammo_now},
+    }
+
 def building_state(viewer_pid=None, op=False):
     now = now_t()
     cfg = STATE['config']
     combat = STATE['combat'] if STATE['phase'] in ('playing', 'paused', 'results') else STATE['pre_round']
+    ammo_now = supply_time(combat) if combat else now
     # машины для лобби/зала
     machines_out = []
     for m in STATE['machines']:
         machine_out = {
             'id': m['id'], 'name': m['name'], 'connected': m['connected'],
+            'headset_number': m.get('headset_number', 0),
             'pilot': pilot_public(m),
             'turrets': [],
         }
@@ -1645,18 +1925,7 @@ def building_state(viewer_pid=None, op=False):
     if combat:
         c = combat
         mc = c['machine']
-        cm = {
-            'id': mc['mid'], 'name': mc['name'], 'x': round(mc['x'], 2), 'y': round(mc['y'], 2), 'yaw': round(mc['yaw'], 1),
-            'moving': bool(mc['moving']), 'armor': mc['armor'], 'max_armor': mc['max_armor'],
-            'hull': mc['hull'], 'max_hull': mc['max_hull'], 'pilot': mc['pilot_profile'],
-            'pilot_mag': mc['pilot_mag'], 'pilot_max_mag': mc['pilot_max_mag'],
-            'turrets': [{
-                'seat': t['seat'], 'pid': t['pid'], 'profile': t.get('profile'),
-                'yaw': round(t.get('yaw', mc['yaw']), 1), 'mag': t.get('mag', 0), 'max_mag': t.get('max_mag', 0),
-                'active': t.get('active', True),
-            } for t in mc['turrets']],
-            'boxes_cd': {k: max(0.0, round(v - now, 2)) for k, v in mc['boxes_cd'].items() if v > now},
-        }
+        cm = combat_machine_public(mc, ammo_now)
         hunters_out = []
         for h in c['hunters']:
             prof = STATE['profiles'].get(h['pid'])
@@ -1674,7 +1943,7 @@ def building_state(viewer_pid=None, op=False):
         combat_out = {
             'round': c.get('round', STATE['round']), 'mode': c['mode'], 'time_left': round(c['time_left'], 1),
             'goal': c['goal'], 'crew_score': c['crew_score'], 'hunter_score': c['hunter_score'],
-            'machine': cm, 'hunters': hunters_out,
+            'machine': cm, 'machines': [combat_machine_public(mm, ammo_now) for mm in combat_machines(c)], 'hunters': hunters_out,
             'paused': bool(STATE['paused']), 'pause_reason': STATE['pause_reason'],
             'countdown': round(STATE['countdown'], 2) if STATE['phase'] == 'countdown' else 0.0,
             'participants': [{'pid': p['pid'], 'team': p['team'], 'label': p['label'], 'profile': p['profile']} for p in c['startup']['participants']] if c.get('startup') else [],
@@ -1693,7 +1962,7 @@ def building_state(viewer_pid=None, op=False):
                 c = STATE['combat'] if STATE['phase'] in ('playing', 'paused', 'results') else STATE['pre_round']
                 role = prof.get('role') or {}
                 if c and STATE['phase'] in ('playing', 'paused'):
-                    m = c['machine']
+                    m = next((mm for mm in combat_machines(c) if mm['mid'] == role.get('machine_id')), c['machine'])
                     if role.get('type') == 'pilot':
                         me['mag'] = m['pilot_mag']; me['max_mag'] = m['pilot_max_mag']; me['weapon'] = 'pilot'
                     elif role.get('type') == 'turret':
@@ -1713,11 +1982,11 @@ def building_state(viewer_pid=None, op=False):
                             ready = []
                             cooling = []
                             for pi, pk in enumerate(PICKUPS):
-                                rdy = h['pickup_ready'][pi]
-                                if now >= rdy:
+                                rdy = max(h['pickup_ready'][pi], c['pickups_ready'][pi])
+                                if ammo_now >= rdy:
                                     ready.append(pi)
                                 else:
-                                    cooling.append((rdy - now, pi))
+                                    cooling.append((rdy - ammo_now, pi))
                             me['pickups_ready'] = ready
                             me['pickups_cooling'] = [{'idx': pi, 'in': round(max(0.0, rdy - now), 1)} for rdy, pi in cooling]
                             if h['ammo'] <= 0:
@@ -1737,8 +2006,8 @@ def building_state(viewer_pid=None, op=False):
                         wk = 'pilot' if role.get('type') == 'pilot' else ('t%d' % role.get('seat', 0))
                         boxes = []
                         for bi, box in enumerate(CREW_BOXES):
-                            cd = m['boxes_cd'].get('%s:%d' % (wk, bi), 0.0)
-                            boxes.append({'idx': bi, 'ready': now >= cd, 'cd': round(max(0.0, cd - now), 1)})
+                            cd = max(m['boxes_cd'].get('%s:%d' % (wk, bi), 0.0), c['boxes_ready'][bi])
+                            boxes.append({'idx': bi, 'ready': ammo_now >= cd, 'cd': round(max(0.0, cd - ammo_now), 1)})
                         me['boxes'] = boxes
                         if me.get('mag', 0) <= 0:
                             avail = [b for b in boxes if b['ready']]
@@ -1772,7 +2041,9 @@ def building_state(viewer_pid=None, op=False):
         'map': {'shape': 'circle', 'w': 32, 'h': 24, 'cx': ARENA_CX, 'cy': ARENA_CY,
                 'radius': ARENA_RADIUS, 'ring_width': ARENA_RING_WIDTH, 'center_radius': CENTER_RADIUS,
                 'play_radius': PLAY_RADIUS, 'hunter_play_radius': HUNTER_PLAY_RADIUS,
-                'trees': TREES, 'boxes': CREW_BOXES, 'pickups': PICKUPS},
+                'trees': TREES,
+                'boxes': supplies_for_map(CREW_BOXES, combat, 'boxes_ready'),
+                'pickups': supplies_for_map(PICKUPS, combat, 'pickups_ready')},
         'meta': {'avatars': AVATARS, 'heroes': HEROES},
         'me': me,
     }
@@ -1787,8 +2058,9 @@ def building_state(viewer_pid=None, op=False):
                         'game_url': game_url(), 'wifi_qr': wifi_qr_text(),
                         'wifi_qr_url': '/qr.svg?d=' + urllib.parse.quote(wifi_qr_text(), safe=''),
                         'game_qr_url': '/qr.svg?d=' + urllib.parse.quote(game_url(), safe='')},
-            'sim_connected': bool(STATE['sim']['connected']), 'sim_enabled': bool(STATE['config'].get('sim_pilot_enabled', True)),
-            'sim_source': STATE['sim'].get('source', 'sim'),
+            'sim_connected': bool(STATE['sim']['connected']) or any(pilot_link_ok(m) for m in STATE['machines'] if m.get('headset_id')),
+            'sim_enabled': bool(STATE['config'].get('sim_pilot_enabled', True)),
+            'sim_source': 'unreal' if any(pilot_link_ok(m) for m in STATE['machines'] if m.get('headset_id')) else STATE['sim'].get('source', 'sim'),
             'next_pilot': STATE['next_pilot'], 'next_pilot_mode': STATE['next_pilot_mode'],
             'piloted_cycle': sorted(STATE['piloted_cycle']), 'skipped': sorted(STATE['skipped']),
             'history_count': len(STATE['history']), 'history': STATE['history'],
@@ -1818,8 +2090,7 @@ def player_action(pid, data):
             p['std_avatar'] = data['std_avatar']
             if not p.get('custom_avatar') or not p.get('avatar') == 'custom':
                 p['avatar'] = 'std'
-        if data.get('hero') in HERO_MAP:
-            p['hero'] = data['hero']
+        p['hero'] = 'iskra'  # один общий вид стрелка, выбора класса больше нет
         return True, ''
     if typ == 'use_std_avatar':
         if data.get('std_avatar') in AVATAR_MAP:
@@ -1941,7 +2212,7 @@ def player_action(pid, data):
         c = STATE['combat']
         if not c:
             return False, ''
-        t = next((tt for tt in c['machine']['turrets'] if tt['pid'] == pid), None)
+        t = next((tt for mm in combat_machines(c) for tt in mm['turrets'] if tt['pid'] == pid), None)
         if t:
             if 'yaw' in data:
                 t['yaw'] = normalize_deg(float(data.get('yaw', 0.0)))
@@ -2011,6 +2282,8 @@ def operator_action(data):
         m = find_machine(mid)
         if not m:
             return False, 'Машина не найдена'
+        if m.get('headset_id') and pilot_link_ok(m):
+            return False, 'Сначала отключите шлем этой машины'
         for i, pid in enumerate(m['turrets']):
             if pid:
                 pp = find_profile(pid)
@@ -2019,6 +2292,8 @@ def operator_action(data):
             pp = find_profile(m['pilot'])
             if pp: pp['role'] = None
         STATE['machines'].remove(m)
+        if m.get('headset_id'):
+            STATE['headsets'].pop(m['headset_id'], None)
         return True, ''
     if typ == 'set_pilot':
         if STATE['phase'] in ('playing', 'paused', 'countdown'):
@@ -2107,6 +2382,11 @@ def operator_action(data):
         return True, ''
     if typ == 'start':
         return start_countdown()
+    if typ == 'restart_round':
+        if STATE['phase'] != 'results':
+            return False, 'Новый раунд доступен после результатов'
+        # Проверяет состав до снятия результатов; история, профили и роли сохраняются.
+        return start_countdown(allow_results=True)
     if typ == 'pause':
         if STATE['phase'] == 'playing':
             set_pause(data.get('reason') or 'Пауза оператора')
@@ -2141,6 +2421,8 @@ def operator_action(data):
             STATE['combat'] = None; STATE['pre_round'] = None
             STATE['paused'] = False; STATE['pause_reason'] = ''
             STATE['hunter_inputs'] = {}; STATE['turret_inputs'] = {}
+            STATE['sim']['fire'] = False
+            STATE['sim']['forward'] = 0.0; STATE['sim']['turn'] = 0.0
             _reconcile_machines()
             return True, ''
         return False, 'Сейчас не экран результатов'
@@ -2187,6 +2469,17 @@ def clear_all_custom_avatars():
 # ---------------------------------------------------------------------------
 # HTTP
 # ---------------------------------------------------------------------------
+class BossHTTPServer(ThreadingHTTPServer):
+    # Windows' SO_REUSEADDR permits two listeners with unrelated in-memory rounds on one port.
+    allow_reuse_address = os.name != 'nt'
+    request_queue_size = 128  # Headset pose bursts must not crowd out phone polls.
+
+    def server_bind(self):
+        if os.name == 'nt' and hasattr(socket, 'SO_EXCLUSIVEADDRUSE'):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = 'EllicBoss/1.0'
 
@@ -2327,6 +2620,7 @@ class Handler(BaseHTTPRequestHandler):
                 st = building_state(None, op=True)
             return self._json({'ok': True, 'state': {'phase': st['phase'], 'combat': st['combat'],
                                                      'map': st['map'], 'round': st['round'], 'meta': st['meta'],
+                                                     'shots': st['shots'],
                                                      'sim_connected': st['op']['sim_connected'],
                                                      'sim_enabled': st['op']['sim_enabled'],
                                                      'sim_source': st['op'].get('sim_source', 'sim')}})
@@ -2366,17 +2660,56 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError('nan')
             except Exception:
                 return self._json({'ok': False, 'error': 'bad pose'}, 400)
+            bounds = None
+            if 'body_bounds' in data:
+                try:
+                    bounds = [float(v) for v in data['body_bounds']]
+                    x0, y0, x1, y1 = bounds
+                    if (not all(math.isfinite(v) for v in bounds)
+                            or not (0.01 <= x1 - x0 <= 4.0 and 0.01 <= y1 - y0 <= 4.0)
+                            or max(abs(x0 - px), abs(x1 - px), abs(y0 - py), abs(y1 - py)) > 3.0):
+                        raise ValueError('bad bounds')
+                except Exception:
+                    return self._json({'ok': False, 'error': 'bad body bounds'}, 400)
             with STATE['lock']:
+                if data.get('headset_id'):
+                    try:
+                        m = headset_pose(data, bounds)
+                    except (ValueError, TypeError) as exc:
+                        return self._json({'ok': False, 'error': str(exc)}, 400)
+                    return self._json({'ok': True, 'phase': STATE['phase'], 'machine_id': m['id'], 'name': m['name']})
                 sim = STATE['sim']
                 tnow = now_t()
                 sim['source'] = 'unreal'
                 sim['pose_x'] = px; sim['pose_y'] = py; sim['pose_yaw'] = yaw
                 sim['pose_ts'] = tnow; sim['last_cmd'] = tnow
+                sim['body_bounds'] = bounds
                 sim['connected'] = True
                 sim['fire'] = bool(data.get('fire', False))
                 sim['forward'] = 0.0; sim['turn'] = 0.0
                 cur = STATE['phase']
             return self._json({'ok': True, 'phase': cur})
+        if path == '/api/pilot/shot':
+            # Снаряд-«шарик» мехбота из Unreal (VRPawn ServerFire) долетел до цели/пола:
+            # списываем патрон пилота в HTML, добавляем трассу и событие попадания.
+            if not self._op_allowed():
+                return self._op_denied()
+            with STATE['lock']:
+                ok, err, res = pilot_shot(data)
+            if not ok:
+                return self._json({'ok': False, 'error': err}, 409)
+            out = {'ok': True}
+            out.update(res or {})
+            return self._json(out)
+        if path == '/api/unreal/control':
+            # Нативные кнопки ПК-хоста. Не разрешаем браузерные/удалённые запросы.
+            if self.client_address[0] not in ('127.0.0.1', '::1', '::ffff:127.0.0.1') or self.headers.get('Origin'):
+                return self._op_denied()
+            if data.get('type') not in ('start', 'restart_round', 'back_to_lobby', 'abort'):
+                return self._json({'ok': False, 'error': 'unsupported control'}, 400)
+            with STATE['lock']:
+                ok, err = operator_action(data)
+            return self._json({'ok': ok, 'error': err})
         if path == '/api/op':
             if not self._op_allowed():
                 return self._op_denied()
@@ -2427,6 +2760,12 @@ def main():
     args = ap.parse_args()
     PORT = args.port
     ALLOW_REMOTE_OP = bool(args.allow_remote_op)
+    # Bind before saving config or starting workers: a duplicate launch must not change a live event.
+    try:
+        srv = BossHTTPServer((args.host, args.port), Handler)
+    except OSError as exc:
+        print('BossMode: cannot listen on port %d: %s' % (args.port, exc))
+        return
     PRIMARY_IP = primary_ip()
     OP_KEY = base64.urlsafe_b64encode(os.urandom(18)).decode().rstrip('=')
     cfg = STATE['config']
@@ -2440,7 +2779,6 @@ def main():
     threading.Thread(target=loop_worker, daemon=True).start()
     if hotspot_supported():
         threading.Thread(target=lambda: hotspot_command('status'), daemon=True).start()
-    srv = ThreadingHTTPServer((args.host, args.port), Handler)
     srv.daemon_threads = True
     addr = current_address()
     print('=' * 64)

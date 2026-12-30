@@ -254,6 +254,20 @@ void UEllicArenaMenuWidget::NativeOnInitialized()
 		S->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
 	}
 
+	USizeBox* HomeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass());
+	HomeBox->SetHeightOverride(72.0f);
+	MainMenuBox = HomeBox;
+	MainMenuButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass());
+	MainMenuButton->SetBackgroundColor(FLinearColor(0.10f, 0.30f, 0.58f, 1.0f));
+	MainMenuButton->SetContent(MakeArenaText(WidgetTree, TEXT("На начальный экран"), 28, White, true));
+	MainMenuButton->OnClicked.AddDynamic(this, &UEllicArenaMenuWidget::OnMainMenuClicked);
+	HomeBox->SetContent(MainMenuButton);
+	if (UVerticalBoxSlot* S = Main->AddChildToVerticalBox(HomeBox))
+	{
+		S->SetPadding(FMargin(0.0f, 0.0f, 0.0f, 8.0f));
+		S->SetHorizontalAlignment(HAlign_Fill);
+	}
+
 	HintText = MakeArenaText(WidgetTree, TEXT(""), 20, Ice);
 	HintText->SetAutoWrapText(false);
 	if (UVerticalBoxSlot* S = Main->AddChildToVerticalBox(HintText))
@@ -292,7 +306,7 @@ bool UEllicArenaMenuWidget::GetSideButtonRect(EEllicSide Side, FBox2D& OutRect) 
 
 bool UEllicArenaMenuWidget::GetRestartButtonRect(FBox2D& OutRect) const
 {
-	if (!RestartButton || !RestartButton->IsVisible() || !RestartButton->GetIsEnabled())
+	if (!RestartBox || !RestartBox->IsVisible() || !RestartButton || !RestartButton->IsVisible() || !RestartButton->GetIsEnabled())
 	{
 		return false;
 	}
@@ -305,6 +319,23 @@ bool UEllicArenaMenuWidget::GetRestartButtonRect(FBox2D& OutRect) const
 	}
 	OutRect = FBox2D(Pos, Pos + Size);
 	return true;
+}
+
+bool UEllicArenaMenuWidget::GetMainMenuButtonRect(FBox2D& OutRect) const
+{
+	if (!MainMenuBox || !MainMenuBox->IsVisible() || !MainMenuButton || !MainMenuButton->GetIsEnabled())
+	{
+		return false;
+	}
+	const FGeometry& G = MainMenuButton->GetCachedGeometry();
+	if (G.GetLocalSize().X < 2.0 || G.GetLocalSize().Y < 2.0) return false;
+	OutRect = FBox2D(G.GetAbsolutePosition(), G.GetAbsolutePosition() + G.GetLocalSize());
+	return true;
+}
+
+void UEllicArenaMenuWidget::OnMainMenuClicked()
+{
+	if (AEllicArenaPlayerController* PC = OwnerPC.Get()) PC->RequestMainMenu();
 }
 
 void UEllicArenaMenuWidget::OnSharksClicked()
@@ -346,6 +377,15 @@ void UEllicArenaMenuWidget::Refresh(AEllicArenaPlayerController* PC, AEllicArena
 
 	ButtonsRow->SetVisibility(ESlateVisibility::Collapsed);
 	RestartBox->SetVisibility(ESlateVisibility::Collapsed);
+	MainMenuBox->SetVisibility(ESlateVisibility::Collapsed);
+	if (GS->bBossMode)
+	{
+		if (TitleText) TitleText->SetText(FText::FromString(TEXT("РАУНД ЗАВЕРШЁН")));
+		if (InfoText) InfoText->SetText(FText::FromString(TEXT("Новый раунд запускает оператор на ПК.\nОстаньтесь здесь для следующей игры\nили вернитесь на начальный экран.")));
+		if (HintText) HintText->SetText(FText::FromString(TEXT("Левый курок — нажать кнопку")));
+		MainMenuBox->SetVisibility(ESlateVisibility::Visible);
+		return;
+	}
 
 	switch (GS->Phase)
 	{
@@ -406,6 +446,7 @@ void UEllicArenaMenuWidget::Refresh(AEllicArenaPlayerController* PC, AEllicArena
 	{
 		if (TitleText) TitleText->SetText(FText::FromString(TEXT("МАТЧ ЗАВЕРШЁН")));
 		RestartBox->SetVisibility(ESlateVisibility::Visible);
+		MainMenuBox->SetVisibility(ESlateVisibility::Visible);
 		auto ScoreOfSide = [GS](EEllicSide Side) -> int32
 		{
 			if (Side == EEllicSide::None) return 0;
@@ -559,7 +600,7 @@ void UEllicServerStatusWidget::NativeOnInitialized()
 		CtrlSlot->SetAnchors(FAnchors(1.0f, 0.0f, 1.0f, 0.0f));
 		CtrlSlot->SetAlignment(FVector2D(1.0f, 0.0f));
 		CtrlSlot->SetPosition(FVector2D(-18.0f, 18.0f));
-		CtrlSlot->SetSize(FVector2D(400.0f, 500.0f));
+		CtrlSlot->SetSize(FVector2D(400.0f, 650.0f));
 	}
 
 	UVerticalBox* CtrlBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ControlBox"));
@@ -604,6 +645,10 @@ void UEllicServerStatusWidget::NativeOnInitialized()
 
 	AddCtrlButton(TEXT("СТАРТ ИГРЫ"), FLinearColor(0.08f, 0.60f, 0.22f, 1.0f), White, StartButton);
 	AddCtrlButton(TEXT("СТОП ИГРЫ"), FLinearColor(0.72f, 0.12f, 0.10f, 1.0f), White, StopButton);
+	AddCtrlButton(TEXT("ПАНЕЛЬ ЗАЛА"), FLinearColor(0.10f, 0.32f, 0.65f, 1.0f), White, HallButton);
+	AddCtrlButton(TEXT("НАЧАЛЬНЫЙ ЭКРАН"), FLinearColor(0.16f, 0.24f, 0.36f, 1.0f), White, MainMenuButton);
+	HallButton->OnClicked.AddDynamic(this, &UEllicServerStatusWidget::OnHallClicked);
+	MainMenuButton->OnClicked.AddDynamic(this, &UEllicServerStatusWidget::OnMainMenuClicked);
 	if (StartButton)
 	{
 		StartButton->OnClicked.AddDynamic(this, &UEllicServerStatusWidget::OnStartClicked);
@@ -645,6 +690,16 @@ void UEllicServerStatusWidget::OnStopClicked()
 	}
 }
 
+void UEllicServerStatusWidget::OnMainMenuClicked()
+{
+	if (AEllicArenaPlayerController* PC = OwnerPC.Get()) PC->RequestMainMenu();
+}
+
+void UEllicServerStatusWidget::OnHallClicked()
+{
+	if (AEllicArenaPlayerController* PC = OwnerPC.Get()) PC->RequestOpenBossHall();
+}
+
 void UEllicServerStatusWidget::Refresh(AEllicArenaGameState* GS, float DeltaSeconds)
 {
 	if (!GS)
@@ -654,6 +709,34 @@ void UEllicServerStatusWidget::Refresh(AEllicArenaGameState* GS, float DeltaSeco
 	if (!OwnerPC.IsValid())
 	{
 		OwnerPC = Cast<AEllicArenaPlayerController>(GetOwningPlayer());
+	}
+	const bool bBoss = GS->bBossMode;
+	const FString BossPhase = OwnerPC.IsValid() ? OwnerPC->GetBossRoundPhase() : TEXT("lobby");
+	if (HallButton) HallButton->SetVisibility(bBoss ? ESlateVisibility::Visible : ESlateVisibility::Collapsed);
+	if (MainMenuButton) MainMenuButton->SetIsEnabled(bBoss
+		? (BossPhase == TEXT("lobby") || BossPhase == TEXT("results"))
+		: GS->Phase != EEllicArenaPhase::Playing);
+	if (UTextBlock* Label = Cast<UTextBlock>(StartButton->GetContent()))
+		Label->SetText(FText::FromString(bBoss || GS->Phase == EEllicArenaPhase::Finished ? TEXT("НОВЫЙ РАУНД") : TEXT("СТАРТ ИГРЫ")));
+	if (UTextBlock* Label = Cast<UTextBlock>(StopButton->GetContent()))
+		Label->SetText(FText::FromString(bBoss && BossPhase == TEXT("results") ? TEXT("В ЛОББИ / СОСТАВ") : TEXT("СТОП ИГРЫ")));
+	if (bBoss)
+	{
+		StartButton->SetIsEnabled(BossPhase == TEXT("lobby") || BossPhase == TEXT("results"));
+		StopButton->SetIsEnabled(BossPhase != TEXT("lobby"));
+		if (PhaseText) PhaseText->SetText(FText::FromString(BossPhase == TEXT("results") ? TEXT("РАУНД ЗАВЕРШЁН") : TEXT("БОСС ПРОТИВ ЗАЛА")));
+		if (PlayersText)
+		{
+			FString Headsets = FString::Printf(TEXT("Подключено шлемов: %d\n"), GS->NumConnectedPlayers());
+			for (int32 PilotIndex = 0; PilotIndex < GS->BossHeadsets.Num(); ++PilotIndex)
+				if (GS->BossHeadsets[PilotIndex]) Headsets += FString::Printf(TEXT("ELLIC № %d  "), PilotIndex + 1);
+			if (GS->NumConnectedPlayers() == 0) Headsets += TEXT("Нажмите Y слева в каждом шлеме");
+			PlayersText->SetText(FText::FromString(Headsets));
+		}
+		if (ScoreText) ScoreText->SetText(FText::FromString(BossPhase == TEXT("results") ? TEXT("Нажмите «НОВЫЙ РАУНД» справа") : TEXT("Телефоны и результаты — в панели зала")));
+		if (ConnectionText) ConnectionText->SetText(FText::FromString(TEXT("«НОВЫЙ РАУНД» — отсчёт 3-2-1 с тем же составом.\n«В ЛОББИ / СОСТАВ» — сменить роли после результатов.\n«ПАНЕЛЬ ЗАЛА» — открыть браузер с QR и настройками.")));
+		if (ControlHintText) ControlHintText->SetText(FText::FromString(TEXT("Перезапуск приложения не нужен.\nДля нового раунда оставьте шлем\nподключённым и нажмите кнопку выше.")));
+		return;
 	}
 	if (StartButton)
 	{
@@ -669,7 +752,7 @@ void UEllicServerStatusWidget::Refresh(AEllicArenaGameState* GS, float DeltaSeco
 	{
 		ConnectionText->SetText(FText::FromString(
 			TEXT("Сервер работает постоянно: при выходе игроков матч сбрасывается, перезапуск не нужен.\n")
-			TEXT("Подключение: в шлемах нажимайте client. Калибровка: зажать курок левого контроллера, навести луч на пол, отпустить.")));
+			TEXT("Подключение: в шлемах нажмите Y слева. Калибровка: зажать курок левого контроллера, навести луч на пол, отпустить.")));
 	}
 
 	if (PhaseText)

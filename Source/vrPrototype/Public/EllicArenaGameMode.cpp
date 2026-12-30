@@ -137,8 +137,7 @@ void AEllicArenaGameMode::EnsureLanSession()
 	{
 		Settings = Existing->SessionSettings;
 	}
-	// 3 = PC host + two headsets. Re-create to reset NumOpenPublicConnections for both clients.
-	Settings.NumPublicConnections = 3;
+	Settings.NumPublicConnections = GetLanCapacity();
 	Settings.NumPrivateConnections = 0;
 	Settings.bIsLANMatch = true;
 	Settings.bShouldAdvertise = true;
@@ -146,6 +145,8 @@ void AEllicArenaGameMode::EnsureLanSession()
 	Settings.bAllowInvites = false;
 	Settings.bUsesPresence = false;
 	Settings.bAllowJoinViaPresence = false;
+	Settings.Set(FName(TEXT("ELLIC_MODE")), GetLanCapacity() > 3 ? FString(TEXT("Boss")) : FString(TEXT("Arena")), EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+	if (GameSession) GameSession->MaxPlayers = GetLanCapacity();
 
 	if (Existing)
 	{
@@ -164,7 +165,7 @@ void AEllicArenaGameMode::EnsureLanSession()
 			}
 		}
 	}
-	UE_LOG(LogTemp, Log, TEXT("EllicArena: LAN session ensured (created=%d, public=3)"), bCreated ? 1 : 0);
+	UE_LOG(LogTemp, Log, TEXT("EllicArena: LAN session ensured (created=%d, public=%d)"), bCreated ? 1 : 0, Settings.NumPublicConnections);
 }
 
 void AEllicArenaGameMode::BeginPlay()
@@ -177,6 +178,10 @@ void AEllicArenaGameMode::BeginPlay()
 		UE_LOG(LogTemp, Warning, TEXT("EllicArena: TEST match duration overridden to %.1f s"), TestMatchDuration);
 	}
 	EnsureLanSession();
+	if (GetNetMode() != NM_Client && GetWorld()->GetNetDriver())
+	{
+		if (!LanDiscovery.Open(true)) UE_LOG(LogTemp, Warning, TEXT("EllicLAN: cannot bind discovery UDP 14045; online LAN search remains available"));
+	}
 
 	// Старая арена всегда использует обычный масштаб робота (после переключения из Boss-режима).
 	AEllicArenaPlayerController::SetBossRobotScale(1.0f);
@@ -1016,7 +1021,7 @@ int32 AEllicArenaGameMode::ResolveShooterSlot(AActor* Proj, const FVector& Spawn
 	// Fallback: the shooter's VR pawn is at the muzzle, so the nearest player pawn is reliable.
 	int32 BestSlot = -1;
 	float BestDist = 900.0f;
-	for (int32 Slot = 0; Slot < 2; ++Slot)
+	for (int32 Slot = 0; Slot < GetSlotCount(); ++Slot)
 	{
 		APlayerController* PC = GetSlotPC(Slot);
 		APawn* P = PC ? PC->GetPawn() : nullptr;
@@ -1170,6 +1175,13 @@ void AEllicArenaGameMode::UpdateProjectiles(float DeltaSeconds)
 			Track.Start.X, Track.Start.Y, Track.Start.Z);
 	}
 
+	// Boss-режим: у «шариков» мехбота другая логика попаданий (охотники/коробки HTML-арены).
+	if (GS->bBossMode)
+	{
+		ProcessBossProjectiles(DeltaSeconds);
+		return;
+	}
+
 	TArray<TWeakObjectPtr<AActor>> Keys;
 	Projectiles.GetKeys(Keys);
 
@@ -1292,6 +1304,11 @@ void AEllicArenaGameMode::UpdateProjectiles(float DeltaSeconds)
 	}
 }
 
+void AEllicArenaGameMode::ProcessBossProjectiles(float DeltaSeconds)
+{
+	// По умолчанию ничего не делаем; в Boss-режиме переопределено в AEllicBossGameMode.
+}
+
 void AEllicArenaGameMode::DebugSpawnTestShot(APlayerController* PC)
 {
 	AEllicArenaGameState* GS = GetArenaGS();
@@ -1400,7 +1417,7 @@ void AEllicArenaGameMode::UpdateServerAvatarPoses()
 	{
 		return;
 	}
-	for (int32 Slot = 0; Slot < 2; ++Slot)
+	for (int32 Slot = 0; Slot < GetSlotCount(); ++Slot)
 	{
 		APlayerController* PC = GetSlotPC(Slot);
 		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
@@ -1428,6 +1445,10 @@ void AEllicArenaGameMode::UpdateServerAvatarPoses()
 void AEllicArenaGameMode::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+	if (GetWorld() && GetWorld()->GetNetDriver())
+	{
+		LanDiscovery.Serve(GetWorld()->URL.Port, GetLanCapacity() > 3);
+	}
 	UpdateServerAvatarPoses();
 	AvatarConfigTimer += DeltaSeconds;
 	if (AvatarConfigTimer >= 0.25f)

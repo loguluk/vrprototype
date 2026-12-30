@@ -46,7 +46,7 @@ def fresh_state():
     S.STATE.update({
         'config': S.coerce_config(dict(S.DEFAULT_CONFIG)),
         'profiles': {}, 'order_next': 1, 'pid_next': 1,
-        'machines': [], 'machine_next': 1,
+        'machines': [], 'machine_next': 1, 'headsets': {},
         'phase': 'lobby', 'countdown': 0.0, 'round': 0,
         'round_start': None, 'roles_open': True,
         'pre_round': None, 'combat': None, 'results': None, 'history': [],
@@ -82,9 +82,11 @@ def keep_alive(clk):
     S.STATE['sim']['last_cmd'] = clk.t
 
 
-def make_round(profiles_roles, pilot='sim', sim_pilot=True):
+def make_round(profiles_roles, pilot='sim', sim_pilot=True, config=None):
     """profiles_roles: [(name, role_dict)] — роли охотников/турелистов; пилот задаётся отдельно."""
     fresh_state()
+    if config:
+        S.STATE['config'] = S.coerce_config(dict(S.STATE['config'], **config))
     m = S.STATE['machines'][0]
     m['pilot'] = pilot
     profs = {}
@@ -114,6 +116,200 @@ def make_round(profiles_roles, pilot='sim', sim_pilot=True):
 class LogicTests(unittest.TestCase):
     def tearDown(self):
         S.now_t = time.time
+
+    def test_default_magazines_and_migration(self):
+        c, _ = make_round([('H', {'type': 'hunter'})])
+        self.assertEqual((c['machine']['pilot_mag'], c['machine']['pilot_max_mag']), (2, 2))
+        self.assertEqual((c['hunters'][0]['ammo'], c['hunters'][0]['max_ammo']), (1, 1))
+        old_path = S.CONFIG_PATH
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                S.CONFIG_PATH = os.path.join(tmp, 'config.json')
+                legacy = dict(S.DEFAULT_CONFIG, crew_ammo_start=3, crew_ammo_max=6, hunter_ammo_start=3, hunter_ammo_max=6)
+                legacy.pop('ammo_defaults_version')
+                with open(S.CONFIG_PATH, 'w', encoding='utf-8') as f:
+                    json.dump(legacy, f)
+                cfg = S.load_config()
+                self.assertEqual((cfg['crew_ammo_start'], cfg['crew_ammo_max']), (2, 2))
+                self.assertEqual((cfg['hunter_ammo_start'], cfg['hunter_ammo_max']), (1, 1))
+                legacy['crew_ammo_start'], legacy['crew_ammo_max'] = 4, 9
+                with open(S.CONFIG_PATH, 'w', encoding='utf-8') as f:
+                    json.dump(legacy, f)
+                self.assertEqual(S.load_config()['crew_ammo_max'], 9)
+                legacy['ammo_defaults_version'] = 1
+                legacy['crew_ammo_start'], legacy['crew_ammo_max'] = 3, 6
+                with open(S.CONFIG_PATH, 'w', encoding='utf-8') as f:
+                    json.dump(legacy, f)
+                self.assertEqual(S.load_config()['crew_ammo_max'], 6, 'later operator choices are not migrated again')
+        finally:
+            S.CONFIG_PATH = old_path
+
+    def test_multiple_headsets_independent_machines_and_reconnect(self):
+        with FakeClock() as clk:
+            fresh_state()
+            # The operator-created second ELLIC is reused, not duplicated.
+            S.STATE['machines'].append(S.new_machine(pilot=None))
+            for n in range(1, 4):
+                S.headset_pose({'headset_id': 'device%d' % n, 'headset_number': n, 'x': 13 + n, 'y': 12})
+            self.assertEqual(len(S.STATE['machines']), 3)
+            h = S.make_profile(name='H'); h['role'] = {'type': 'hunter'}
+            c, err = S.build_round_start(S.active_machine())
+            self.assertFalse(err, err)
+            S.STATE.update(combat=c, phase='playing')
+            self.assertEqual(len(S.combat_machines(c)), 3)
+            keep_alive(clk); S.tick(0.05)
+            self.assertEqual([m['x'] for m in c['machines']], [14, 15, 16])
+            S.pilot_shot({'headset_id': 'device2', 'hit': 'miss'})
+            self.assertEqual([m['pilot_mag'] for m in c['machines']], [2, 1, 2])
+            before = copy.deepcopy(c['machines'])
+            S.headset_pose({'headset_id': 'device2', 'headset_number': 2, 'connected': False})
+            S.tick(0.05)
+            self.assertEqual(S.STATE['phase'], 'playing', 'one disconnected headset does not stop the others')
+            S.headset_pose({'headset_id': 'device2', 'headset_number': 2, 'x': 18, 'y': 12})
+            self.assertEqual(len(S.STATE['machines']), 3)
+            self.assertEqual(len(c['machines']), 3)
+            self.assertEqual(c['machines'][1]['pilot_mag'], 1, 'reconnect does not refill magazines')
+            self.assertEqual(c['machines'][0]['x'], before[0]['x'])
+            self.assertEqual(c['machines'][2]['pilot_mag'], before[2]['pilot_mag'])
+            st = S.building_state()
+            self.assertEqual([m['headset_number'] for m in st['combat']['machines']], [1, 2, 3])
+
+    def test_late_headset_join_and_secondary_turret(self):
+        with FakeClock() as clk:
+            c, profs = make_round([('H', {'type': 'hunter'})])
+            S.headset_pose({'headset_id': 'first', 'headset_number': 1, 'x': 14, 'y': 12})
+            t = S.make_profile(name='T2')
+            m2 = S.new_machine(pilot=None); S.STATE['machines'].append(m2)
+            m2['turrets'][0] = t['id']; t['role'] = {'type': 'turret', 'machine_id': m2['id'], 'seat': 0}
+            S.headset_pose({'headset_id': 'second', 'headset_number': 2, 'x': 18, 'y': 12})
+            self.assertEqual(len(c['machines']), 2)
+            self.assertEqual(len(c['machines'][1]['turrets']), 1)
+            c['machines'][1]['turrets'][0]['mag'] = 1
+            me = S.building_state(t['id'])['me']
+            self.assertEqual(me['mag'], 1)
+            ok, err = S.player_action(t['id'], {'type': 'turret_input', 'yaw': 135, 'fire': False})
+            self.assertTrue(ok, err)
+            self.assertEqual(c['machines'][1]['turrets'][0]['yaw'], 135)
+            self.assertTrue(any(p['pid'] == 'headset:second' for p in c['startup']['participants']))
+            self.assertFalse(any(p['pid'] == 'sim' for p in c['startup']['participants']))
+
+    def test_all_headsets_lost_pause_and_return_does_not_reset_ammo(self):
+        with FakeClock() as clk:
+            fresh_state()
+            for n in (1, 2):
+                S.headset_pose({'headset_id': 'q%d' % n, 'headset_number': n, 'x': 12 + n, 'y': 12})
+            h = S.make_profile(name='H'); h['role'] = {'type': 'hunter'}
+            c, err = S.build_round_start(S.active_machine())
+            self.assertFalse(err, err); S.STATE.update(combat=c, phase='playing')
+            c['machines'][1]['pilot_mag'] = 0
+            clk.t += 5.1
+            h['last_seen'] = clk.t
+            S.tick(0.05)
+            self.assertEqual(S.STATE['phase'], 'paused')
+            S.headset_pose({'headset_id': 'q2', 'headset_number': 2, 'x': 14, 'y': 12})
+            ok, error = S.resume_game()
+            self.assertTrue(ok, error)
+            self.assertEqual(c['machines'][1]['pilot_mag'], 0)
+            self.assertEqual(len(c['machines']), 2)
+
+    def test_human_pilot_profile_kept_on_bound_headset(self):
+        fresh_state()
+        data = dict(headset_id='named', headset_number=1, x=16, y=12)
+        m = S.headset_pose(data)
+        human = S.make_profile(name='Named pilot')
+        m['pilot'] = human['id']
+        S.headset_pose(data)
+        public = S.pilot_public(m)
+        self.assertEqual(public['id'], human['id'])
+        self.assertEqual(public['name'], 'Named pilot')
+        self.assertTrue(public['is_unreal'])
+        second = S.headset_pose(dict(headset_id='named2', headset_number=2, x=18, y=12))
+        human2 = S.make_profile(name='Second pilot')
+        second['pilot'] = human2['id']
+        hunter = S.make_profile(name='H'); hunter['role'] = {'type': 'hunter'}
+        c, error = S.build_round_start(m)
+        self.assertFalse(error, error); S.STATE.update(combat=c, phase='playing')
+        S.finish_round('draw', 'test')
+        self.assertEqual(S.STATE['piloted_cycle'], {human['id'], human2['id']})
+
+    def test_restart_reassigned_headset_number_does_not_shadow_live_machine(self):
+        fresh_state()
+        a = S.headset_pose(dict(headset_id='a', headset_number=1, x=14, y=12))
+        b = S.headset_pose(dict(headset_id='b', headset_number=2, x=18, y=12))
+        h = S.make_profile(name='H'); h['role'] = {'type': 'hunter'}
+        c, error = S.build_round_start(S.active_machine())
+        self.assertFalse(error, error); S.STATE.update(combat=c, phase='playing')
+        c['machines'][0]['pilot_mag'] = 0
+        S.headset_pose(dict(headset_id='b', headset_number=1, x=18, y=12))
+        self.assertFalse(S.STATE['headsets']['a']['connected'])
+        self.assertEqual([m['headset_number'] for m in c['machines']], [0, 1])
+        S.headset_pose(dict(headset_id='a', headset_number=2, x=14, y=12))
+        self.assertEqual([m['headset_number'] for m in c['machines']], [2, 1])
+        self.assertEqual(c['machines'][0]['pilot_mag'], 0)
+        self.assertEqual(len(S.STATE['machines']), 2)
+
+    def test_hunter_can_hit_second_ellic_without_ending_other_machine(self):
+        with FakeClock() as clk:
+            fresh_state()
+            for n, x in ((1, 14), (2, 18)):
+                S.headset_pose({'headset_id': 'd%d' % n, 'headset_number': n, 'x': x, 'y': 12})
+            h = S.make_profile(name='H'); h['role'] = {'type': 'hunter'}
+            c, err = S.build_round_start(S.active_machine())
+            self.assertFalse(err, err); S.STATE.update(combat=c, phase='playing')
+            S.tick(0.05)
+            hunter = c['hunters'][0]
+            hunter.update(x=20, y=12, yaw=180, ammo=1)
+            second = c['machines'][1]; second.update(armor=0, hull=1)
+            S.hunter_fire(c, hunter, c['startup']['cfg'])
+            self.assertEqual(second['hull'], 0)
+            self.assertEqual(S.STATE['phase'], 'playing')
+            self.assertGreater(c['machines'][0]['hull'], 0)
+
+    def test_shared_pickups_disappear_and_respawn(self):
+        with FakeClock() as clk:
+            c, _ = make_round([('H1', {'type': 'hunter'}), ('H2', {'type': 'hunter'})])
+            pk = S.PICKUPS[0]; h1, h2 = c['hunters']
+            for h in (h1, h2):
+                h['ammo'] = 0
+                h['x'], h['y'] = pk['x'], pk['y']
+            keep_alive(clk); S.tick(0.05)
+            self.assertEqual((h1['ammo'], h2['ammo']), (1, 0), 'one physical pickup cannot be claimed twice')
+            st = S.building_state(h2['pid'])
+            self.assertFalse(st['map']['pickups'][0]['ready'])
+            self.assertNotIn(0, st['me']['pickups_ready'])
+            clk.t += 8.1
+            self.assertTrue(S.building_state()['map']['pickups'][0]['ready'])
+            h2['x'], h2['y'] = S.ARENA_CX, S.ARENA_CY
+            keep_alive(clk); S.tick(0.05)
+            h2['x'], h2['y'] = pk['x'], pk['y']
+            keep_alive(clk); S.tick(0.05)
+            self.assertEqual(h2['ammo'], 1)
+            self.assertFalse(S.building_state()['map']['pickups'][0]['ready'])
+
+    def test_supply_respawn_frozen_on_pause(self):
+        with FakeClock() as clk:
+            c, _ = make_round([('H', {'type': 'hunter'})])
+            c['machine']['pilot_mag'] = 0
+            self.assertTrue(S.crew_refill_box(c, 'pilot', 'ELLIC', 0))
+            clk.t += 1.0
+            S.set_pause('test')
+            clk.t += 30.0
+            self.assertEqual(S.building_state()['map']['boxes'][0]['respawn_in'], 4.0)
+            keep_alive(clk)
+            ok, err = S.resume_game()
+            self.assertTrue(ok, err)
+            self.assertFalse(S.building_state()['map']['boxes'][0]['ready'])
+            clk.t += 4.1
+            self.assertTrue(S.building_state()['map']['boxes'][0]['ready'])
+
+    def test_dense_supplies_keep_separation(self):
+        for seed in range(200):
+            boxes, pickups = S.generate_supplies(seed)
+            self.assertEqual((len(boxes), len(pickups)), (12, 12))
+            points = boxes + pickups
+            for i, a in enumerate(points):
+                for b in points[i + 1:]:
+                    self.assertGreaterEqual(math.hypot(a['x'] - b['x'], a['y'] - b['y']), 1.25)
 
     def test_health_formula_table(self):
         for P, T, armor, hull, total, goal in [
@@ -160,7 +356,7 @@ class LogicTests(unittest.TestCase):
             self.assertEqual((S.ARENA_CX, S.ARENA_CY, S.ARENA_RADIUS), (16.0, 12.0, 10.0))
             self.assertEqual(S.TREES, [(16.0, -3.5), (16.0, 27.5)])
             # Припасы сгенерированы автоматически: 4 жёлтые коробки и 8 точек (4+1 у края, 4+3 к центру)
-            self.assertEqual(len(S.CREW_BOXES), 4); self.assertEqual(len(S.PICKUPS), 8)
+            self.assertEqual(len(S.CREW_BOXES), 12); self.assertEqual(len(S.PICKUPS), 12)
             for b in S.CREW_BOXES:
                 d = S.dist_to_center(b['x'], b['y']); self.assertGreaterEqual(d, 3.9); self.assertLessEqual(d, 7.8)
             for p in S.PICKUPS:
@@ -296,14 +492,19 @@ class LogicTests(unittest.TestCase):
     def test_crew_box_ammo_and_empty_shots(self):
         with FakeClock() as clk:
             pre, profs = make_round([('T1', {'type': 'turret', 'seat': 0}), ('T2', {'type': 'turret', 'seat': 1}),
-                                     ('H', {'type': 'hunter'})])
+                                     ('H', {'type': 'hunter'})], config={'crew_ammo_start': 3, 'crew_ammo_max': 6})
             c = S.STATE['combat']; m = c['machine']
             t1 = m['turrets'][0]; t2 = m['turrets'][1]
             h = c['hunters'][0]
             boxes = S.CREW_BOXES
             # Припасы сгенерированы сервером автоматически на круге: 4 коробки и 8 точек в радиусе 10 м
-            self.assertEqual(len(boxes), 4); self.assertEqual(len(S.PICKUPS), 8)
+            self.assertEqual(len(boxes), 12); self.assertEqual(len(S.PICKUPS), 12)
             self.assertTrue(all(S.dist_to_center(b['x'], b['y']) < S.ARENA_RADIUS for b in boxes))
+            # Isolate these rays from the extra supplies (test the magazine, not random occlusion).
+            for i, b in enumerate(boxes):
+                b['x'], b['y'] = 10.0 + i * 0.1, 8.0
+            boxes[0]['x'], boxes[0]['y'] = 20.0, 12.0
+            boxes[1]['x'], boxes[1]['y'] = 16.0, 16.0
             # На время проверки коробок убираем охотника с линии огня (он не участвует в этих выстрелах)
             h['alive'] = False; h['respawn_at'] = clk.t + 999.0
             t1['mag'] = 2; t2['mag'] = 3; m['pilot_mag'] = 3
@@ -320,10 +521,14 @@ class LogicTests(unittest.TestCase):
             m['moving'] = True
             S.crew_fire(c, 't0', t1['pid'], 'T1', m['x'], m['y'], yaw_a)
             self.assertEqual(t1['mag'], 3)
-            # Другая турель может пользоваться той же коробкой
+            # Коробка исчезла для всех: другая турель не получает патроны до респауна.
             t2['mag'] = 2
             S.crew_fire(c, 't1', t2['pid'], 'T2', m['x'], m['y'], yaw_a)
-            self.assertEqual(t2['mag'], 4)
+            self.assertEqual(t2['mag'], 1)
+            self.assertFalse(S.building_state()['map']['boxes'][0]['ready'])
+            clk.t += 5.1
+            S.crew_fire(c, 't1', t2['pid'], 'T2', m['x'], m['y'], yaw_a)
+            self.assertEqual(t2['mag'], 3)
             # Пустое орудие: по охотнику урона нет, патрон не уходит в минус.
             # На время этого выстрела уводим коробки с южной линии (охотник в (16, 20.5), yaw 90°).
             saved = [(b['x'], b['y']) for b in boxes]
@@ -375,10 +580,141 @@ class LogicTests(unittest.TestCase):
             self.assertFalse(m['moving'])
             self.assertGreaterEqual(S.STATE['shot_next'] - shots1, 1, 'турель должна стрелять стоя')
 
+    def test_restart_round_and_home_preserve_profiles(self):
+        with FakeClock() as clk:
+            c, profs = make_round([('T', {'type': 'turret', 'seat': 0}), ('H', {'type': 'hunter'})])
+            roles = {p['id']: copy.deepcopy(p['role']) for p in profs.values()}
+            S.finish_round('draw', 'тест')
+            result = copy.deepcopy(S.STATE['results'])
+            # Ошибка перезапуска не убирает результаты и историю.
+            S.STATE['sim']['connected'] = False
+            ok, err = S.operator_action({'type': 'restart_round'})
+            self.assertFalse(ok)
+            self.assertEqual(S.STATE['phase'], 'results')
+            self.assertEqual(S.STATE['results'], result)
+            S.STATE['sim']['connected'] = True
+            S.STATE['sim']['fire'] = True
+            ok, err = S.operator_action({'type': 'restart_round'})
+            self.assertTrue(ok, err)
+            self.assertEqual(S.STATE['phase'], 'countdown')
+            self.assertFalse(S.STATE['sim']['fire'])
+            self.assertIsNone(S.STATE['combat'])
+            S.start_playing()
+            self.assertEqual(S.STATE['round'], 2)
+            self.assertEqual(S.STATE['combat']['machine']['pilot_mag'], S.DEFAULT_CONFIG['crew_ammo_start'])
+            self.assertEqual(roles, {p['id']: p['role'] for p in profs.values()})
+            self.assertEqual(S.STATE['history'], [result])
+            S.finish_round('draw', 'ещё')
+            ok, err = S.operator_action({'type': 'back_to_lobby'})
+            self.assertTrue(ok, err)
+            self.assertEqual(S.STATE['phase'], 'lobby')
+            self.assertEqual(len(S.STATE['history']), 2)
+            self.assertEqual(roles, {p['id']: p['role'] for p in profs.values()})
+            self.assertIsNone(S.STATE['combat'])
+
+    def test_box_collection_by_body_not_shooting(self):
+        with FakeClock() as clk:
+            c, _ = make_round([('T', {'type': 'turret', 'seat': 0}), ('H', {'type': 'hunter'})])
+            m = c['machine']; turret = m['turrets'][0]
+            b = S.CREW_BOXES[0]
+            m['pilot_mag'] = 0; turret['mag'] = 1
+            # Корпус касается только краем, голова не обязана быть в центре коробки.
+            touching = (b['x'] - 0.6, b['y'] - 0.1, b['x'] - 0.2, b['y'] + 0.1)
+            outside = (b['x'] - 2.0, b['y'] - 0.1, b['x'] - 1.5, b['y'] + 0.1)
+            shots = S.STATE['shot_next']
+            S.crew_collect_boxes(c, outside)
+            self.assertEqual((m['pilot_mag'], turret['mag']), (0, 1))
+            S.crew_collect_boxes(c, touching)
+            self.assertEqual((m['pilot_mag'], turret['mag']), (2, 2))
+            self.assertFalse(S.building_state()['map']['boxes'][0]['ready'])
+            self.assertEqual(S.STATE['shot_next'], shots)
+            self.assertEqual((c['crew_score'], c['hunter_score']), (0, 0))
+            clk.t += 10.0
+            S.crew_collect_boxes(c, touching)
+            self.assertEqual(m['pilot_mag'], 2, 'стояние на ящике не фармит патроны')
+            m['pilot_mag'] = 1
+            S.crew_collect_boxes(c, outside)
+            S.crew_collect_boxes(c, touching)
+            self.assertEqual((m['pilot_mag'], turret['mag']), (2, 2))
+            # Во время кулдауна повторный въезд ничего не даёт.
+            m['pilot_mag'] = 0
+            S.crew_collect_boxes(c, outside); S.crew_collect_boxes(c, touching)
+            self.assertEqual(m['pilot_mag'], 0)
+            # Tick берёт именно свежие границы меша от моста, а не путь/нажатие огня.
+            S.crew_collect_boxes(c, outside)
+            clk.t += 10.0; keep_alive(clk)
+            sim = S.STATE['sim']
+            sim.update({'source': 'unreal', 'pose_ts': clk.t, 'pose_x': m['x'], 'pose_y': m['y'],
+                        'pose_yaw': 0.0, 'body_bounds': touching, 'fire': False})
+            S.tick(0.05)
+            self.assertEqual(m['pilot_mag'], 2)
+
+    def test_single_shooter_profile(self):
+        fresh_state()
+        self.assertEqual(len(S.HEROES), 1)
+        p = S.make_profile(name='Игрок')
+        for old_hero in ('veter', 'grom', 'iskra'):
+            ok, err = S.player_action(p['id'], {'type': 'set_profile', 'hero': old_hero})
+            self.assertTrue(ok, err)
+            self.assertEqual(p['hero'], 'iskra')
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows exclusive listener')
+    def test_one_server_per_port(self):
+        first = S.BossHTTPServer(('127.0.0.1', 0), S.Handler)
+        try:
+            with self.assertRaises(OSError):
+                S.BossHTTPServer(('127.0.0.1', first.server_port), S.Handler)
+        finally:
+            first.server_close()
+
+    def test_pilot_projectile_shot_bridge(self):
+        # «Шарики» мехбота из Unreal (/api/pilot/shot): патрон списывается, попадание в охотника/коробку засчитывается.
+        with FakeClock() as clk:
+            pre, profs = make_round([('H', {'type': 'hunter'})])
+            c = S.STATE['combat']; m = c['machine']; h = c['hunters'][0]
+            saved = [(b['x'], b['y']) for b in S.CREW_BOXES]
+            for i, b in enumerate(S.CREW_BOXES):
+                b['x'] = 5.0 + i * 0.3; b['y'] = 5.0  # убираем коробки с линии огня
+            m['pilot_mag'] = 2; h['protect_until'] = 0.0
+            hx, hy = h['x'], h['y']
+            shots0 = S.STATE['shot_next']
+            ok, err, res = S.pilot_shot({'hit': 'hunter', 'pid': h['pid'], 'x1': m['x'], 'y1': m['y'], 'x2': hx, 'y2': hy})
+            self.assertTrue(ok, err)
+            self.assertTrue(res['fired']); self.assertTrue(res['hit'])
+            self.assertEqual(m['pilot_mag'], 1)
+            self.assertEqual(h['hp'], h['max_hp'] - 1)
+            self.assertEqual(c['crew_score'], 1)
+            self.assertEqual(S.STATE['shot_next'], shots0 + 1)
+            self.assertTrue(S.STATE['shots'][-1]['hit'])
+            self.assertEqual(S.STATE['shots'][-1]['x2'], hx)
+            # Пустой магазин: патрон не уходит в минус, попадания нет
+            m['pilot_mag'] = 0; hp0 = h['hp']
+            ok, err, res = S.pilot_shot({'hit': 'hunter', 'pid': h['pid']})
+            self.assertTrue(ok)
+            self.assertFalse(res['fired']); self.assertTrue(res['empty'])
+            self.assertEqual((m['pilot_mag'], h['hp']), (0, hp0))
+            # Попадание в коробку: патрон тратится, коробка даёт +3 (1 -> 0 -> 3) и кулдаун только пилоту
+            m['pilot_mag'] = 1
+            ok, err, res = S.pilot_shot({'hit': 'box', 'box': 2, 'x1': m['x'], 'y1': m['y'],
+                                         'x2': S.CREW_BOXES[2]['x'], 'y2': S.CREW_BOXES[2]['y']})
+            self.assertTrue(ok); self.assertTrue(res['hit'])
+            self.assertEqual(m['pilot_mag'], 2)
+            self.assertIn('pilot:2', m['boxes_cd'])
+            # Промах: патрон тратится, урона и пополнения нет, трасса рисуется как miss
+            ok, err, res = S.pilot_shot({'hit': 'miss', 'x1': m['x'], 'y1': m['y'], 'x2': 25.0, 'y2': 20.0})
+            self.assertTrue(ok); self.assertTrue(res['fired']); self.assertFalse(res['hit'])
+            self.assertEqual(m['pilot_mag'], 1)
+            self.assertFalse(S.STATE['shots'][-1]['hit'])
+            for b, (bx, by) in zip(S.CREW_BOXES, saved):
+                b['x'], b['y'] = bx, by
+
     def test_hunter_protection_respawn_and_pickups(self):
         with FakeClock() as clk:
-            pre, profs = make_round([('T', {'type': 'turret', 'seat': 0}), ('H1', {'type': 'hunter'}), ('H2', {'type': 'hunter'})])
+            pre, profs = make_round([('T', {'type': 'turret', 'seat': 0}), ('H1', {'type': 'hunter'}), ('H2', {'type': 'hunter'})],
+                                   config={'crew_ammo_start': 3, 'crew_ammo_max': 6, 'hunter_ammo_start': 3, 'hunter_ammo_max': 6})
             c = S.STATE['combat']; m = c['machine']; t = m['turrets'][0]
+            for i, box in enumerate(S.CREW_BOXES):
+                box['x'], box['y'] = 10.0 + i * 0.1, 8.0
             h1, h2 = c['hunters']
             # Защита после возрождения: попадание тратит патрон, но урона не наносит
             h1['protect_until'] = clk.t + 2.0
@@ -614,7 +950,8 @@ class HttpTests(unittest.TestCase):
             if st['phase'] == 'playing':
                 return st
             time.sleep(0.08)
-        raise AssertionError('round did not start, phase=%s' % st['phase'])
+        raise AssertionError('round did not start, phase=%s, notice=%s, events=%s' %
+                             (st['phase'], st.get('notice'), st.get('events', [])[-3:]))
 
     # ---- tests
     def test_01_pages_qr_and_sim_state(self):
@@ -628,6 +965,10 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(st, 200)
             self.assertGreater(len(raw), 200)
         self.assertEqual(self._req('/favicon.ico')[0], 204)
+        play = self.get_text('/play')
+        self.assertNotIn('id="heroGrid"', play)
+        self.assertNotIn('id="cropConfirm"', play)
+        self.assertIn('id="btnResultsHome"', play)
         st, raw, hdr = self._req('/qr.svg?d=' + urllib.parse.quote('WIFI:T:WPA;S:TestArena;P:testpass1;;'))
         self.assertEqual(st, 200); self.assertIn('svg', hdr.get('Content-Type', '')); self.assertIn(b'<svg', raw)
         # Второй QR содержит реальный сетевой адрес и порт, а не localhost
@@ -663,6 +1004,72 @@ class HttpTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 self._req('/api/hall', base=lan, timeout=4)
             self.assertEqual(cm.exception.code, 403)
+
+    def test_07_unreal_body_bounds_and_local_controls(self):
+        self.op('finish_event')
+        r = self.post('/api/pilot/pose', {'x': 16, 'y': 12, 'yaw': 0,
+                                        'body_bounds': [15.5, 11.6, 16.5, 12.4]})
+        self.assertTrue(r['ok'])
+        for bounds in ([0, 0, 100, 100], [17, 12, 16, 13], [1, 2, 3], 'bad'):
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                self.post('/api/pilot/pose', {'x': 16, 'y': 12, 'body_bounds': bounds})
+            self.assertEqual(cm.exception.code, 400)
+        # ПК-кнопки не открывают весь API оператора.
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.post('/api/unreal/control', {'type': 'finish_event'})
+        self.assertEqual(cm.exception.code, 400)
+        req = urllib.request.Request(self.base + '/api/unreal/control',
+                                     data=json.dumps({'type': 'start'}).encode(),
+                                     headers={'Content-Type': 'application/json', 'Origin': 'http://example.test'})
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            urllib.request.urlopen(req, timeout=4)
+        self.assertEqual(cm.exception.code, 403)
+        # Нативный запрос без браузерного Origin доходит до правил и даёт понятную ошибку состава.
+        r = self.post('/api/unreal/control', {'type': 'start'})
+        self.assertFalse(r['ok'])
+        self.assertIn('стрелок', r['error'])
+        self.assertEqual(self.get_json('/api/hall')['state']['phase'], 'lobby')
+
+    def test_08_multiple_headsets_pose_and_shot_routing(self):
+        self.op('finish_event')
+        self.op('set_config', config={'mode': 'timed', 'round_seconds': 30,
+                                     'crew_ammo_start': 2, 'crew_ammo_max': 2,
+                                     'hunter_ammo_start': 1, 'hunter_ammo_max': 1})
+        self.op('add_machine')
+        for number in (1, 2, 3):
+            r = self.post('/api/pilot/pose', dict(headset_id='http%d' % number, headset_number=number,
+                                                x=12 + number, y=12, yaw=0))
+            self.assertTrue(r['ok']); self.assertEqual(r['machine_id'], 'm%d' % number)
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.post('/api/pilot/pose', dict(headset_id='bad/id', headset_number=1, x=16, y=12))
+        self.assertEqual(cm.exception.code, 400)
+        hunter = self.join('H')
+        self.act(hunter, 'set_role', role='hunter')
+        self.assertTrue(self.op('start')['ok'])
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            for number in (1, 2, 3):
+                self.post('/api/pilot/pose', dict(headset_id='http%d' % number, headset_number=number,
+                                                x=12 + number, y=12, yaw=0))
+            st = self.poll(hunter)
+            if st['phase'] == 'playing':
+                break
+            time.sleep(0.08)
+        self.assertEqual(st['phase'], 'playing')
+        self.assertEqual(len(st['combat']['machines']), 3)
+        r = self.post('/api/pilot/shot', dict(headset_id='http2', hit='miss'))
+        self.assertTrue(r['fired'])
+        st = self.get_json('/api/hall')['state']
+        self.assertEqual([m['pilot_mag'] for m in st['combat']['machines']], [2, 1, 2])
+        self.post('/api/pilot/pose', dict(headset_id='http2', headset_number=2, connected=False, x=14, y=12))
+        with self.assertRaises(urllib.error.HTTPError) as cm:
+            self.post('/api/pilot/shot', dict(headset_id='http2', hit='miss'))
+        self.assertEqual(cm.exception.code, 409)
+        self.post('/api/pilot/pose', dict(headset_id='http2', headset_number=2, x=14, y=12))
+        st = self.get_json('/api/hall')['state']
+        self.assertEqual(len(st['machines']), 3)
+        self.assertEqual(st['combat']['machines'][1]['pilot_mag'], 1)
+        self.op('abort')
 
     def test_02_lobby_roles_health_and_countdown_cancel(self):
         self.assertTrue(self.op('finish_event')['ok'])
@@ -756,7 +1163,9 @@ class HttpTests(unittest.TestCase):
         st = self.start_and_wait_playing([h, t])
         # Даём кругу идти без выстрелов 10 секунд
         t0 = time.time()
-        while time.time() - t0 < 12.0:
+        # The physics tick intentionally caps dt at 0.2 s. Leave headroom when
+        # the same PC is compiling Unreal/Android or running several real clients.
+        while time.time() - t0 < 22.0:
             self.sim(forward=0, turn=0, fire=False)
             st = self.poll(h, t)
             if st['phase'] == 'results':

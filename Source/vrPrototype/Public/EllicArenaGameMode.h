@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/GameModeBase.h"
 #include "EllicArenaTypes.h"
+#include "EllicLanDiscovery.h"
 #include "EllicArenaGameMode.generated.h"
 
 class AEllicArenaGameState;
@@ -40,8 +41,10 @@ public:
 
 protected:
 	AEllicArenaGameState* GetArenaGS() const;
-	APlayerController* GetSlotPC(int32 Slot) const;
-	int32 FindSlot(const APlayerController* PC) const;
+	virtual APlayerController* GetSlotPC(int32 Slot) const;
+	virtual int32 FindSlot(const APlayerController* PC) const;
+	virtual int32 GetSlotCount() const { return 2; }
+	virtual int32 GetLanCapacity() const { return 3; }
 	int32 FindFreeSlot() const;
 	int32 NumRemotePlayers() const;
 	EEllicSide GetSideOfSlot(int32 Slot) const;
@@ -68,6 +71,8 @@ protected:
 
 	int32 ResolveShooterSlot(AActor* Proj, const FVector& SpawnLoc) const;
 	void UpdateProjectiles(float DeltaSeconds);
+	/** Boss-режим: снаряды-«шарики» мехбота (VRPawn) обрабатываются отдельно (AEllicBossGameMode). */
+	virtual void ProcessBossProjectiles(float DeltaSeconds);
 	void AwardScore(int32 ScorerSlot, int32 Points);
 	void KillWanderer(AEllicWanderer* Wanderer, int32 ScorerSlot, const FVector& HitPoint);
 	void KillGift(AEllicGift* Gift, const FVector& HitPoint);
@@ -113,6 +118,7 @@ protected:
 	TMap<TWeakObjectPtr<AActor>, FProjectileTrack> Projectiles;
 
 	bool bSessionAdjusted = false;
+	FEllicLanDiscovery LanDiscovery;
 	bool bLoggedUnresolvedOwner = false;
 	float TestMatchDuration = 0.0f;
 	float AvatarConfigTimer = 0.0f;

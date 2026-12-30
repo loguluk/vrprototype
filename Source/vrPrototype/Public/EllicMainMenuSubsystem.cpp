@@ -8,9 +8,7 @@
 bool UEllicMainMenuSubsystem::ShouldCreateSubsystem(UObject* Outer) const
 {
 #if PLATFORM_ANDROID
-	// На шлеме/Android остаётся старое 3D-меню VRPawn: /Game/VRTemplate/Blueprints/Menu + WidgetMenu
-	// (кнопка B на правом контроллере открывает меню, левый курок нажимает client) — как в 1f564df.
-	// C++-меню с выбором режима нужно только на ПК-сервере; на шлеме его не показываем и не меняем InputMode.
+	// The headset joins on a left-Y edge via UEllicHeadsetJoinSubsystem; no desktop menu/InputMode.
 	return false;
 #else
 	UWorld* World = Cast<UWorld>(Outer);

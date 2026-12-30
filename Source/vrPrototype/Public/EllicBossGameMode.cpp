@@ -3,8 +3,11 @@
 #include "Dom/JsonObject.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 #include "EllicArenaGameState.h"
 #include "EllicArenaPlayerController.h"
+#include "EllicArenaStyle.h"
 #include "EllicArenaTypes.h"
 #include "GameFramework/GameSession.h"
 #include "GameFramework/PlayerController.h"
@@ -15,6 +18,9 @@
 #include "Misc/Paths.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
+#include "UObject/UnrealType.h"
+#include "Kismet/GameplayStatics.h"
+#include "GameFramework/PlayerState.h"
 
 namespace
 {
@@ -33,83 +39,127 @@ AEllicBossGameMode::AEllicBossGameMode()
 
 void AEllicBossGameMode::TeleportPilotToCenter()
 {
-	AEllicArenaGameState* GS = GetArenaGS();
-	const FVector Center = GS ? GS->ArenaCenter : EllicArenaConst::DefaultCenter();
-	const FVector CenterLoc(Center.X, Center.Y, GS ? GS->GetSpawnLocation(0).Z : 0.0f);
-	if (Slot0PC)
+	for (int32 Slot = 0; Slot < Pilots.Num(); ++Slot) PlacePilot(Slot);
+}
+
+APlayerController* AEllicBossGameMode::GetSlotPC(int32 Slot) const
+{
+	return Pilots.IsValidIndex(Slot) && IsValid(Pilots[Slot]) ? Pilots[Slot].Get() : nullptr;
+}
+
+int32 AEllicBossGameMode::FindSlot(const APlayerController* PC) const
+{
+	for (int32 i = 0; i < Pilots.Num(); ++i) if (Pilots[i] == PC) return i;
+	return INDEX_NONE;
+}
+
+FString AEllicBossGameMode::InitNewPlayer(APlayerController* PC, const FUniqueNetIdRepl& UniqueId, const FString& Options, const FString& Portal)
+{
+	FString Error = Super::InitNewPlayer(PC, UniqueId, Options, Portal);
+	if (AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(PC))
 	{
-		if (Slot0PC->GetNetConnection() != nullptr)
-		{
-			// Шлем-клиент: переводим его старый VRPawn в центр арены (серверный RPC).
-			if (AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(Slot0PC))
-			{
-				APC->ClientTeleportPawn(FVector(Center.X, Center.Y, 0.0f), FRotator::ZeroRotator);
-			}
-		}
-		else if (APawn* Pawn = Slot0PC->GetPawn())
-		{
-			Pawn->SetActorLocationAndRotation(FVector(Center.X, Center.Y, Pawn->GetActorLocation().Z), FRotator(0.0f, 0.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
-		}
+		FString Id = UGameplayStatics::ParseOption(Options, TEXT("EllicDevice"));
+		if (Id.IsEmpty() || Id.Len() > 64 || !Id.GetCharArray().ContainsByPredicate([](TCHAR C) { return FChar::IsAlnum(C); }))
+			Id = FGuid::NewGuid().ToString(EGuidFormats::Digits);
+		for (TCHAR C : Id) if (!FChar::IsAlnum(C) && C != TEXT('-') && C != TEXT('_')) { Id = FGuid::NewGuid().ToString(EGuidFormats::Digits); break; }
+		APC->HeadsetDeviceId = Id;
 	}
+	return Error;
 }
 
 void AEllicBossGameMode::PostLogin(APlayerController* NewPlayer)
 {
-	if (!NewPlayer)
+	if (!NewPlayer) return;
+	if (!NewPlayer->GetNetConnection()) { AEllicArenaGameMode::PostLogin(NewPlayer); return; }
+	// Do not call the two-player arena's PostLogin: it kicks a third player and resets everybody.
+	AGameModeBase::PostLogin(NewPlayer);
+	AEllicArenaPlayerController* APC = Cast<AEllicArenaPlayerController>(NewPlayer);
+	if (!APC) return;
+	const FString Id = APC->HeadsetDeviceId.IsEmpty() ? FGuid::NewGuid().ToString(EGuidFormats::Digits) : APC->HeadsetDeviceId;
+	APC->HeadsetDeviceId = Id;
+	int32* Existing = DeviceSlots.Find(Id);
+	const int32 Slot = Existing ? *Existing : Pilots.Num();
+	if (!Existing)
 	{
-		return;
+		DeviceSlots.Add(Id, Slot);
+		Pilots.Add(nullptr);
+		PilotDeviceIds.Add(Id);
 	}
-	if (NewPlayer->GetNetConnection() == nullptr)
+	if (APlayerController* Previous = GetSlotPC(Slot))
 	{
-		// ПК-хост — неподвижный сервер-наблюдатель, как в старой арене. Он не играет и не получает VR-игрока.
-		AEllicArenaGameMode::PostLogin(NewPlayer);
-		if (AEllicArenaGameState* GS = GetArenaGS())
-		{
-			GS->bBossMode = true;
-			GS->ArenaCenter = EllicArenaConst::DefaultCenter();
-			GS->Phase = EEllicArenaPhase::Playing;
-			GS->RemainingTime = 99999.0f;
-			GS->bSlot0Connected = (Slot0PC != nullptr);
-			GS->bSlot1Connected = false;
-			GS->ForceNetUpdate();
-		}
-		UE_LOG(LogTemp, Display, TEXT("EllicBoss: PC host is non-playing server (old flow, spectator), waiting for headset client to join as boss ELLIC"));
-		return;
+		if (Previous != NewPlayer && GameSession) GameSession->KickPlayer(Previous, FText::FromString(TEXT("Повторное подключение этого шлема")));
 	}
-
-	// В режиме «Босс против зала» один пилот в шлеме — слот 0. Второй шлем не нужен.
-	if (Slot0PC != nullptr && Slot0PC != NewPlayer)
-	{
-		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: rejecting extra remote client - boss pilot (slot 0) is already occupied"));
-		if (GameSession)
-		{
-			GameSession->KickPlayer(NewPlayer, FText::FromString(TEXT("В режиме «Босс против зала» уже подключён пилот.")));
-		}
-		return;
-	}
-
-	// Старый код арены: выдаёт VRPawn (PawnClass), назначает слот 0, сажает в центр арены и шлёт ClientTeleportPawn.
-	AEllicArenaGameMode::PostLogin(NewPlayer);
+	Pilots[Slot] = NewPlayer;
+	APC->SetArenaSlot(Slot);
+	if (APC->PlayerState) APC->PlayerState->SetPlayerId(Slot + 1);
+	APC->bHeadsetReady = false;
 	if (AEllicArenaGameState* GS = GetArenaGS())
 	{
 		GS->bBossMode = true;
-		GS->ArenaCenter = EllicArenaConst::DefaultCenter();
 		GS->Phase = EEllicArenaPhase::Playing;
 		GS->RemainingTime = 99999.0f;
-		GS->bSlot0Connected = (Slot0PC != nullptr);
-		GS->bSlot1Connected = false;
+		GS->SlotLeftHandTransforms.SetNum(Pilots.Num());
+		GS->SlotHeadTransforms.SetNum(Pilots.Num());
+		GS->BossHeadsets.SetNumZeroed(Pilots.Num());
+		GS->BossHeadsets[Slot] = true;
 		GS->ForceNetUpdate();
 	}
-	bNeedPilotReset = true;
-	TeleportPilotToCenter();
-	UE_LOG(LogTemp, Display, TEXT("EllicBoss: remote headset pilot joined slot 0 (boss ELLIC), pawn=%s"),
-		NewPlayer->GetPawn() ? *NewPlayer->GetPawn()->GetClass()->GetName() : TEXT("null"));
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: headset #%d joined device=%s; no one-pilot restriction"), Slot + 1, *Id);
+	// AGameModeBase::PostLogin already dispatches HandleStartingNewPlayer, before our
+	// roster assignment above. Place again now that possession AND slot are established.
+	PlacePilot(Slot);
+}
+
+void AEllicBossGameMode::HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer)
+{
+	Super::HandleStartingNewPlayer_Implementation(NewPlayer);
+	if (NewPlayer && NewPlayer->GetNetConnection())
+	{
+		if (!NewPlayer->GetPawn())
+		{
+			RestartPlayerAtTransform(NewPlayer, FTransform(EllicArenaConst::DefaultCenter()));
+		}
+		PlacePilot(FindSlot(NewPlayer));
+	}
+}
+
+void AEllicBossGameMode::PlacePilot(int32 Slot)
+{
+	AEllicArenaPlayerController* PC = Cast<AEllicArenaPlayerController>(GetSlotPC(Slot));
+	if (!PC || !PC->GetPawn()) return;
+	const AEllicArenaGameState* GS = GetArenaGS();
+	const FVector Center = GS ? GS->ArenaCenter : EllicArenaConst::DefaultCenter();
+	const float Angle = static_cast<float>(Slot) * 2.399963f;
+	const float Radius = Slot == 0 ? 0.0f : FMath::Min(650.0f, 210.0f * FMath::Sqrt(static_cast<float>(Slot)));
+	const FVector Floor = Center + FVector(FMath::Cos(Angle) * Radius, FMath::Sin(Angle) * Radius, 0.0f);
+	PC->bHeadsetReady = false;
+	PC->GetPawn()->SetActorLocation(Floor, false, nullptr, ETeleportType::TeleportPhysics);
+	PC->GetPawn()->SetReplicates(true);
+	PC->GetPawn()->SetReplicateMovement(true);
+	PC->ClientPlaceBossPawn(Floor);
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: placing headset #%d at arena floor %.0f,%.0f"), Slot + 1, Floor.X, Floor.Y);
+}
+
+void AEllicBossGameMode::RecoverHeadset(APlayerController* PC)
+{
+	PlacePilot(FindSlot(PC));
 }
 
 void AEllicBossGameMode::Logout(AController* Exiting)
 {
-	AEllicArenaGameMode::Logout(Exiting);
-	bNeedPilotReset = true;
+	const int32 Slot = FindSlot(Cast<APlayerController>(Exiting));
+	if (Slot >= 0)
+	{
+		SendPilotPose(Slot, 16.0f, 12.0f, 0.0f, false, false);
+		Pilots[Slot] = nullptr;
+		if (AEllicArenaGameState* GS = GetArenaGS())
+		{
+			if (GS->BossHeadsets.IsValidIndex(Slot)) GS->BossHeadsets[Slot] = false;
+			GS->ForceNetUpdate();
+		}
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: headset #%d disconnected; other players are not reset"), Slot + 1);
+	}
+	AGameModeBase::Logout(Exiting);
 }
 
 void AEllicBossGameMode::BeginPlay()
@@ -128,8 +178,8 @@ void AEllicBossGameMode::BeginPlay()
 		GS->ArenaCenter = EllicArenaConst::DefaultCenter();
 		GS->Phase = EEllicArenaPhase::Playing;
 		GS->RemainingTime = 99999.0f;
-		GS->bSlot0Connected = (Slot0PC != nullptr);
-		GS->bSlot1Connected = false;
+		GS->bSlot0Connected = GetSlotPC(0) != nullptr;
+		GS->bSlot1Connected = GetSlotPC(1) != nullptr;
 		GS->ForceNetUpdate();
 	}
 
@@ -182,19 +232,30 @@ void AEllicBossGameMode::StartBossWebServer()
 		UE_LOG(LogTemp, Display, TEXT("EllicBoss: using BossMode web server on PC/Unreal host %s (this process is a client, server.py is not started locally)"), *BossServerBase);
 		return;
 	}
-	// Если локальный HTML-сервер уже запущен (например, вручную), второй процесс не нужен.
+	// ProcessRequest is ASYNCHRONOUS: checking GetResponse immediately always used to start
+	// another Python process when returning to the menu and launching the server again.
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Check = FHttpModule::Get().CreateRequest();
+	Check->SetURL(HallCheckUrl());
+	Check->SetVerb(TEXT("GET"));
+	Check->SetTimeout(1.5f);
+	Check->OnProcessRequestComplete().BindWeakLambda(this, [this](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
 	{
-		TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Check = FHttpModule::Get().CreateRequest();
-		Check->SetURL(HallCheckUrl());
-		Check->SetVerb(TEXT("GET"));
-		Check->SetTimeout(0.7f);
-		if (Check->ProcessRequest() && Check->GetResponse().IsValid() && Check->GetResponse()->GetResponseCode() == 200)
+		if (bOk && Response.IsValid() && Response->GetResponseCode() == 200)
 		{
 			UE_LOG(LogTemp, Display, TEXT("EllicBoss: BossMode web server already running on PC at %s"), *BossServerBase);
 			return;
 		}
-	}
+		LaunchLocalBossWebServer();
+	});
+	if (!Check->ProcessRequest()) LaunchLocalBossWebServer();
+#else
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: this device is a client only; BossMode server runs on PC (%s)."), *BossServerBase);
+#endif
+}
 
+void AEllicBossGameMode::LaunchLocalBossWebServer()
+{
+#if PLATFORM_WINDOWS
 	// Ищем BossMode/server.py рядом с проектом (редактор) или рядом с собранным exe (Windows/BossMode).
 	TArray<FString> Candidates;
 	Candidates.Add(FPaths::ProjectDir() / TEXT("BossMode/server.py"));
@@ -245,15 +306,45 @@ void AEllicBossGameMode::StartBossWebServer()
 #endif
 }
 
-void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool bFire)
+void AEllicBossGameMode::SendPilotPose(int32 Slot, float GridX, float GridY, float Yaw, bool bFire, bool bConnected)
 {
-	if (PoseInFlight >= 3)
+	if (!PilotDeviceIds.IsValidIndex(Slot) || (bConnected && PoseSlotsInFlight.Contains(Slot)))
 	{
 		return;
 	}
+	FString BodyField;
+	// Use the actual robot mesh bounds, not the camera/controller or cabin, for driving over boxes.
+	if (APawn* Pawn = GetSlotPC(Slot) ? GetSlotPC(Slot)->GetPawn() : nullptr)
+	{
+		TInlineComponentArray<UStaticMeshComponent*> Meshes(Pawn);
+		for (UStaticMeshComponent* Mesh : Meshes)
+		{
+			const UStaticMesh* Asset = Mesh->GetStaticMesh();
+			if (Asset && (Mesh->GetFName() == FName(TEXT("Head_Rep")) || Asset->GetPathName().Contains(TEXT("kaino_mech"))))
+			{
+				const FBox B = Mesh->Bounds.GetBox();
+				const AEllicArenaGameState* GS = GetArenaGS();
+				const FVector C = GS ? GS->ArenaCenter : EllicArenaConst::DefaultCenter();
+				const FVector BodyMin = (B.Min - C) / 100.0f + FVector(16.0f, 12.0f, 0.0f);
+				const FVector BodyMax = (B.Max - C) / 100.0f + FVector(16.0f, 12.0f, 0.0f);
+				// A teleport can briefly leave an old render bound behind; omit it, not the pose.
+				if (!BodyMin.ContainsNaN() && !BodyMax.ContainsNaN()
+					&& BodyMax.X - BodyMin.X >= 0.01f && BodyMax.X - BodyMin.X <= 4.0f
+					&& BodyMax.Y - BodyMin.Y >= 0.01f && BodyMax.Y - BodyMin.Y <= 4.0f
+					&& FMath::Abs(BodyMin.X - GridX) <= 3.0f && FMath::Abs(BodyMax.X - GridX) <= 3.0f
+					&& FMath::Abs(BodyMin.Y - GridY) <= 3.0f && FMath::Abs(BodyMax.Y - GridY) <= 3.0f)
+				{
+					BodyField = FString::Printf(TEXT(",\"body_bounds\":[%.3f,%.3f,%.3f,%.3f]"),
+						BodyMin.X, BodyMin.Y, BodyMax.X, BodyMax.Y);
+				}
+				break;
+			}
+		}
+	}
 	const FString Payload = FString::Printf(
-		TEXT("{\"x\":%.3f,\"y\":%.3f,\"yaw\":%.2f,\"fire\":%s,\"source\":\"unreal\"}"),
-		GridX, GridY, Yaw, bFire ? TEXT("true") : TEXT("false"));
+		TEXT("{\"headset_id\":\"%s\",\"headset_number\":%d,\"connected\":%s,\"x\":%.3f,\"y\":%.3f,\"yaw\":%.2f,\"fire\":%s,\"source\":\"unreal\"%s}"),
+		*PilotDeviceIds[Slot], Slot + 1, bConnected ? TEXT("true") : TEXT("false"),
+		GridX, GridY, Yaw, bFire ? TEXT("true") : TEXT("false"), *BodyField);
 	if (!bLoggedFirstPose)
 	{
 		bLoggedFirstPose = true;
@@ -266,10 +357,10 @@ void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool
 	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
 	Req->SetContentAsString(Payload);
 	Req->SetTimeout(1.5f);
-	++PoseInFlight;
-	Req->OnProcessRequestComplete().BindLambda([this](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
+	PoseSlotsInFlight.Add(Slot);
+	Req->OnProcessRequestComplete().BindWeakLambda(this, [this, Slot](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
 	{
-		PoseInFlight = FMath::Max(0, PoseInFlight - 1);
+		PoseSlotsInFlight.Remove(Slot);
 		const bool bGood = bOk && Response.IsValid() && Response->GetResponseCode() >= 200 && Response->GetResponseCode() < 300;
 		if (!bGood && !bLoggedBridgeFailure)
 		{
@@ -283,7 +374,219 @@ void AEllicBossGameMode::SendPilotPose(float GridX, float GridY, float Yaw, bool
 			UE_LOG(LogTemp, Display, TEXT("EllicBoss: pilot pose bridge connected"));
 		}
 	});
+	if (!Req->ProcessRequest()) PoseSlotsInFlight.Remove(Slot);
+}
+
+void AEllicBossGameMode::OpenHall() const
+{
+	FPlatformProcess::LaunchURL(*HallUrl(), nullptr, nullptr);
+}
+
+void AEllicBossGameMode::SendControlAction(const FString& Action)
+{
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(BossServerBase + TEXT("/api/unreal/control"));
+	Req->SetVerb(TEXT("POST"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetContentAsString(FString::Printf(TEXT("{\"type\":\"%s\"}"), *Action));
+	Req->SetTimeout(2.0f);
+	Req->OnProcessRequestComplete().BindWeakLambda(this, [this](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
+	{
+		TSharedPtr<FJsonObject> Root;
+		if (bOk && Response.IsValid() && FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Response->GetContentAsString()), Root) && Root.IsValid())
+		{
+			bool bSuccess = false;
+			Root->TryGetBoolField(TEXT("ok"), bSuccess);
+			if (!bSuccess)
+			{
+				FString Error;
+				Root->TryGetStringField(TEXT("error"), Error);
+				if (GEngine) GEngine->AddOnScreenDebugMessage(0xB0555, 6.0f, FColor::Red, Error);
+			}
+		}
+		else if (GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(0xB0555, 6.0f, FColor::Red, TEXT("Нет связи с BossMode. Откройте панель зала."));
+		}
+		StateTimer = StatePollInterval;
+	});
 	Req->ProcessRequest();
+}
+
+void AEllicBossGameMode::SendPilotShot(int32 Slot, const FString& HitKind, const FString& HunterPid, int32 BoxIndex, const FVector& Start, const FVector& End)
+{
+	if (!PilotDeviceIds.IsValidIndex(Slot) || ShotInFlight >= 128)
+	{
+		return;
+	}
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!GS)
+	{
+		return;
+	}
+	// Координаты сетки HTML: центр арены = (16, 12), 1 м = 100 см.
+	const FVector C = GS->ArenaCenter;
+	const float X1 = (Start.X - C.X) / 100.0f + 16.0f;
+	const float Y1 = (Start.Y - C.Y) / 100.0f + 12.0f;
+	const float X2 = (End.X - C.X) / 100.0f + 16.0f;
+	const float Y2 = (End.Y - C.Y) / 100.0f + 12.0f;
+	const FString SafePid = HunterPid.Replace(TEXT("\""), TEXT("")).Replace(TEXT("\\"), TEXT(""));
+	const FString PidField = SafePid.IsEmpty() ? FString() : FString::Printf(TEXT(",\"pid\":\"%s\""), *SafePid);
+	const FString Payload = FString::Printf(
+		TEXT("{\"headset_id\":\"%s\",\"hit\":\"%s\"%s,\"box\":%d,\"x1\":%.2f,\"y1\":%.2f,\"x2\":%.2f,\"y2\":%.2f}"),
+		*PilotDeviceIds[Slot], *HitKind, *PidField, BoxIndex, X1, Y1, X2, Y2);
+	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = FHttpModule::Get().CreateRequest();
+	Req->SetURL(ShotUrl());
+	Req->SetVerb(TEXT("POST"));
+	Req->SetHeader(TEXT("Content-Type"), TEXT("application/json"));
+	Req->SetContentAsString(Payload);
+	Req->SetTimeout(1.2f);
+	++ShotInFlight;
+	Req->OnProcessRequestComplete().BindWeakLambda(this, [this](FHttpRequestPtr, FHttpResponsePtr, bool)
+	{
+		ShotInFlight = FMath::Max(0, ShotInFlight - 1);
+	});
+	Req->ProcessRequest();
+}
+
+void AEllicBossGameMode::ProcessBossProjectiles(float DeltaSeconds)
+{
+	UWorld* World = GetWorld();
+	AEllicArenaGameState* GS = GetArenaGS();
+	if (!World || !GS)
+	{
+		return;
+	}
+	const FVector Center = GS->ArenaCenter;
+	const FLinearColor TracerColor(0.22f, 0.74f, 0.97f, 1.0f);
+
+	TArray<TWeakObjectPtr<AActor>> Keys;
+	Projectiles.GetKeys(Keys);
+	for (const TWeakObjectPtr<AActor>& Key : Keys)
+	{
+		FProjectileTrack* Track = Projectiles.Find(Key);
+		if (!Track)
+		{
+			continue;
+		}
+		AActor* A = Key.Get();
+		if (!IsValid(A))
+		{
+			Projectiles.Remove(Key);
+			continue;
+		}
+		const int32 Slot = Track->ShooterSlot;
+		if (!GetSlotPC(Slot))
+		{
+			A->Destroy();
+			Projectiles.Remove(Key);
+			continue;
+		}
+		LastPilotBalls.Add(Slot, Elapsed);
+		// Магазин пилота ведёт HTML-сервер: при пустом магазине «шарик» не тратит патрон и не попадает.
+		const int32* Magazine = PilotMagazines.Find(Slot);
+		if (LastPhase != TEXT("playing") || !Magazine || *Magazine <= 0)
+		{
+			A->Destroy();
+			Projectiles.Remove(Key);
+			continue;
+		}
+
+		const FVector Prev = Track->Prev;
+		const FVector Now = A->GetActorLocation();
+		const FVector Seg = Now - Prev;
+		const float SegLen = Seg.Size();
+
+		FString HitKind = TEXT("miss");
+		FString HitPid;
+		int32 HitBox = -1;
+		float BestT = 2.0f;
+
+		// Охотники (модели SK_ISO_Mech из HTML-состояния, смещения от центра арены в см).
+		if (BossVisuals)
+		{
+			for (const FBossHunterVis& H : BossVisuals->GetHunters())
+			{
+				if (!H.bAlive)
+				{
+					continue;
+				}
+				const FVector Target = Center + H.Rel + FVector(0.0f, 0.0f, 55.0f);
+				bool bHit = false;
+				float T = 0.0f;
+				EllicArenaStyle::SegmentSphere(Prev, Now, Target, 70.0f, bHit, T);
+				if (bHit && T < BestT)
+				{
+					BestT = T;
+					HitKind = TEXT("hunter");
+					HitPid = H.Pid;
+					HitBox = -1;
+				}
+			}
+		}
+		// Коробки экипажа (индекс совпадает с map.boxes в HTML).
+		for (int32 bi = 0; bi < PendingSupplyBoxes.Num(); ++bi)
+		{
+			if (PendingSupplyAvailable.IsValidIndex(bi) && PendingSupplyAvailable[bi] == 0)
+			{
+				continue; // Collected ammunition is not a projectile target until it respawns.
+			}
+			const FVector Target = Center + PendingSupplyBoxes[bi] + FVector(0.0f, 0.0f, 50.0f);
+			bool bHit = false;
+			float T = 0.0f;
+			EllicArenaStyle::SegmentSphere(Prev, Now, Target, 60.0f, bHit, T);
+			if (bHit && T < BestT)
+			{
+				BestT = T;
+				HitKind = TEXT("box");
+				HitPid.Reset();
+				HitBox = bi;
+			}
+		}
+
+		// Пол / провал под пол / дистанция / время жизни.
+		float WorldT = 2.0f;
+		const bool bCrossedFloor = (Prev.Z > 0.0f && Now.Z <= 0.0f);
+		const bool bFarBelowFloor = (Now.Z < -80.0f);
+		if (bCrossedFloor)
+		{
+			WorldT = FMath::Clamp(Prev.Z / (Prev.Z - Now.Z), 0.0f, 1.0f);
+		}
+		else if (bFarBelowFloor)
+		{
+			WorldT = 0.0f;
+		}
+		if (WorldT < BestT)
+		{
+			HitKind = TEXT("miss");
+			HitPid.Reset();
+			HitBox = -1;
+		}
+
+		Track->Travel += SegLen;
+		Track->Age += DeltaSeconds;
+		const bool bTooFar = Track->Travel >= EllicArenaConst::ProjectileMaxDistance;
+		const bool bTooOld = Track->Age >= EllicArenaConst::ProjectileMaxLifetime;
+		if (HitKind != TEXT("miss") || bCrossedFloor || bFarBelowFloor || bTooFar || bTooOld)
+		{
+			FVector EndPoint = Now;
+			if (HitKind != TEXT("miss"))
+			{
+				EndPoint = Prev + Seg * BestT;
+			}
+			else if ((bCrossedFloor || bFarBelowFloor) && WorldT <= 1.0f)
+			{
+				EndPoint = Prev + Seg * WorldT;
+			}
+			// Трассировка выстрела видна в шлеме (и на ПК-сервере), а патрон/попадание считает HTML.
+			GS->MulticastTracer(Track->Start, EndPoint, TracerColor);
+			SendPilotShot(Slot, HitKind, HitPid, HitBox, Track->Start, EndPoint);
+			A->Destroy();
+			Projectiles.Remove(Key);
+			continue;
+		}
+		Track->Prev = Now;
+	}
 }
 
 void AEllicBossGameMode::RequestBossState()
@@ -298,7 +601,7 @@ void AEllicBossGameMode::RequestBossState()
 	Req->SetVerb(TEXT("GET"));
 	Req->SetTimeout(1.5f);
 	++StateInFlight;
-	Req->OnProcessRequestComplete().BindLambda([this, Seq](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
+	Req->OnProcessRequestComplete().BindWeakLambda(this, [this, Seq](FHttpRequestPtr, FHttpResponsePtr Response, bool bOk)
 	{
 		StateInFlight = FMath::Max(0, StateInFlight - 1);
 		// Ответы могут прийти не по порядку: старый снимок (например, ещё lobby) не должен
@@ -336,7 +639,8 @@ void AEllicBossGameMode::RequestBossState()
 			Mp->TryGetNumberField(TEXT("cx"), MCX);
 			Mp->TryGetNumberField(TEXT("cy"), MCY);
 			ArenaMapCX = MCX; ArenaMapCY = MCY;
-			auto ReadPoints = [&Mp, MCX, MCY](const TCHAR* Field, TArray<FVector>& Out, const TCHAR* OnlyType) -> FString
+			PendingSupplyAvailable.Reset();
+			auto ReadPoints = [this, &Mp, MCX, MCY](const TCHAR* Field, TArray<FVector>& Out, const TCHAR* OnlyType) -> FString
 			{
 				Out.Reset();
 				FString Sig;
@@ -364,8 +668,11 @@ void AEllicBossGameMode::RequestBossState()
 						O->TryGetNumberField(TEXT("x"), X);
 						O->TryGetNumberField(TEXT("y"), Y);
 						const FVector Rel((X - MCX) * 100.0, (Y - MCY) * 100.0, 0.0);
+						bool bReady = true;
+						O->TryGetBoolField(TEXT("ready"), bReady);
+						PendingSupplyAvailable.Add(bReady ? 1 : 0);
 						Out.Add(Rel);
-						Sig += FString::Printf(TEXT("%.1f,%.1f;"), Rel.X, Rel.Y);
+						Sig += FString::Printf(TEXT("%.1f,%.1f,%d;"), Rel.X, Rel.Y, bReady ? 1 : 0);
 					}
 				}
 				return Sig;
@@ -386,7 +693,8 @@ void AEllicBossGameMode::RequestBossState()
 		const FString PrevPhase = LastPhase;
 		LastPhase = Phase;
 		LastRound = Round;
-		if (Phase == TEXT("lobby") || Phase == TEXT("results") || (Phase == TEXT("playing") && PrevPhase != TEXT("playing") && PrevPhase != TEXT("paused")))
+		if ((Phase != PrevPhase && (Phase == TEXT("lobby") || Phase == TEXT("results")))
+			|| (Phase == TEXT("playing") && PrevPhase != TEXT("playing") && PrevPhase != TEXT("paused")))
 		{
 			// Перед каждым новым раундом (в том числе после завершения мероприятия со сбросом номера)
 			// старый VR-игрок вернётся в центр арены. Пауза и продолжение позицию не сбрасывают.
@@ -438,6 +746,7 @@ void AEllicBossGameMode::RequestBossState()
 					HO->TryGetNumberField(TEXT("respawn_in"), RespawnIn);
 					HO->TryGetNumberField(TEXT("protect_in"), ProtectIn);
 					HO->TryGetStringField(TEXT("name"), Vis.Name);
+					HO->TryGetStringField(TEXT("pid"), Vis.Pid);
 					Vis.Hp = FMath::RoundToInt(Hp);
 					Vis.MaxHp = FMath::RoundToInt(MaxHp);
 					Vis.RespawnIn = static_cast<float>(RespawnIn);
@@ -461,6 +770,8 @@ void AEllicBossGameMode::RequestBossState()
 				M->TryGetNumberField(TEXT("pilot_mag"), PilotMag);
 				M->TryGetNumberField(TEXT("pilot_max_mag"), PilotMaxMag);
 				M->TryGetBoolField(TEXT("moving"), bMoving);
+				LastPilotMag = PilotMag;
+				bPilotMagKnown = true;
 			}
 			C->TryGetNumberField(TEXT("crew_score"), CrewScore);
 			C->TryGetNumberField(TEXT("hunter_score"), HunterScore);
@@ -474,13 +785,14 @@ void AEllicBossGameMode::RequestBossState()
 				? FString::Printf(TEXT("%d:%02d"), FMath::FloorToInt(TimeLeft / 60.0f), FMath::FloorToInt(FMath::Fmod(TimeLeft, 60.0f)))
 				: TEXT("до победы");
 			HudLine1 = FString::Printf(
-				TEXT("Фаза: %s · %s · броня %.0f/%.0f · корпус %.0f/%.0f · орудие %d/%d · ELLIC %s · урон экипаж %.0f : охотники %.0f"),
+				TEXT("Фаза: %s · %s · броня %.0f/%.0f · корпус %.0f/%.0f · орудие %d/%d · ELLIC %s · урон ELLIC %.0f : пешие стрелки %.0f"),
 				*PhaseRu, *TimerStr, Armor, MaxArmor, Hull, MaxHull, PilotMag, PilotMaxMag,
 				bMoving ? TEXT("едет") : TEXT("стоит"), CrewScore, HunterScore);
 			if (BossVisuals)
 			{
 				FBossCabinState CS;
 				CS.bActive = true;
+				CS.Phase = Phase;
 				CS.bMoving = bMoving;
 				CS.bPaused = bPaused;
 				CS.Round = Round;
@@ -496,6 +808,39 @@ void AEllicBossGameMode::RequestBossState()
 				CS.TimeLeft = static_cast<float>(TimeLeft);
 				CS.Mode = Mode;
 				BossVisuals->SetCabinState(CS);
+				TArray<FBossCabinState> PerPilot;
+				PilotMagazines.Reset();
+				const TArray<TSharedPtr<FJsonValue>>* Machines = nullptr;
+				if (C->TryGetArrayField(TEXT("machines"), Machines) && Machines)
+				{
+					for (const TSharedPtr<FJsonValue>& V : *Machines)
+					{
+						const TSharedPtr<FJsonObject> M = V->AsObject();
+						if (!M) continue;
+						int32 Number = 0;
+						M->TryGetNumberField(TEXT("headset_number"), Number);
+						if (Number <= 0) continue;
+						FBossCabinState Own = CS;
+						Own.Slot = Number - 1;
+						M->TryGetStringField(TEXT("name"), Own.MachineName);
+						M->TryGetNumberField(TEXT("armor"), Own.Armor);
+						M->TryGetNumberField(TEXT("max_armor"), Own.MaxArmor);
+						M->TryGetNumberField(TEXT("hull"), Own.Hull);
+						M->TryGetNumberField(TEXT("max_hull"), Own.MaxHull);
+						M->TryGetNumberField(TEXT("pilot_mag"), Own.PilotMag);
+						M->TryGetNumberField(TEXT("pilot_max_mag"), Own.PilotMaxMag);
+						M->TryGetBoolField(TEXT("moving"), Own.bMoving);
+						if (Own.Hull <= 0) Own.PilotMag = 0;
+						PilotMagazines.Add(Own.Slot, Own.PilotMag);
+						PerPilot.Add(Own);
+						if (APawn* Pawn = GetSlotPC(Own.Slot) ? GetSlotPC(Own.Slot)->GetPawn() : nullptr)
+						{
+							if (FIntProperty* Ammo = FindFProperty<FIntProperty>(Pawn->GetClass(), TEXT("AMMO")))
+								Ammo->SetPropertyValue_InContainer(Pawn, Phase == TEXT("playing") ? Own.PilotMag : 0);
+						}
+					}
+				}
+				BossVisuals->SetPilotCabinStates(PerPilot);
 			}
 		}
 		else
@@ -505,8 +850,11 @@ void AEllicBossGameMode::RequestBossState()
 			{
 				FBossCabinState Idle;
 				Idle.bActive = false;
+				Idle.Phase = Phase;
 				Idle.Round = Round;
 				BossVisuals->SetCabinState(Idle);
+				BossVisuals->SetPilotCabinStates({});
+				PilotMagazines.Reset();
 			}
 		}
 	});
@@ -536,8 +884,8 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 	}
 	GS->RemainingTime = 99999.0f;
 	GS->bBossMode = true;
-	GS->bSlot0Connected = (Slot0PC != nullptr);
-	GS->bSlot1Connected = false;
+	GS->bSlot0Connected = GetSlotPC(0) != nullptr;
+	GS->bSlot1Connected = GetSlotPC(1) != nullptr;
 
 	Elapsed += DeltaSeconds;
 
@@ -560,7 +908,7 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		if (bSupplyUpdatePending)
 		{
 			bSupplyUpdatePending = false;
-			BossVisuals->SetSupplies(PendingSupplyBoxes, PendingSupplySafe, PendingSupplyOpen);
+			BossVisuals->SetSupplies(PendingSupplyBoxes, PendingSupplySafe, PendingSupplyOpen, PendingSupplyAvailable);
 		}
 		if (bHuntersUpdatePending)
 		{
@@ -577,7 +925,7 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 		TeleportPilotToCenter();
 	}
 
-	AEllicArenaPlayerController* PilotPC = Cast<AEllicArenaPlayerController>(Slot0PC);
+	AEllicArenaPlayerController* PilotPC = Cast<AEllicArenaPlayerController>(GetSlotPC(0));
 	if (PilotPC && !bLoggedFirstTick)
 	{
 		bLoggedFirstTick = true;
@@ -598,16 +946,22 @@ void AEllicBossGameMode::Tick(float DeltaSeconds)
 	if (SendTimer >= PoseSendInterval)
 	{
 		SendTimer = 0.0f;
-		FVector HeadLoc = FVector::ZeroVector;
-		FRotator HeadRot = FRotator::ZeroRotator;
-		if (PilotPC && PilotPC->GetServerHeadPose(HeadLoc, HeadRot))
+		for (int32 Slot = 0; Slot < Pilots.Num(); ++Slot)
 		{
+			AEllicArenaPlayerController* Current = Cast<AEllicArenaPlayerController>(GetSlotPC(Slot));
+			FVector HeadLoc;
+			FRotator HeadRot;
+			if (!Current || !Current->bHeadsetReady || !Current->GetServerHeadPose(HeadLoc, HeadRot)) continue;
 			// Старая круглая арена: центр = клетка (16,12) HTML-сетки 32x24; 1 м = 100 см.
 			// Yaw головы шлема = направление взгляда в мире (0° = +X), совпадает с yaw босса в HTML.
 			const FVector Center = GS->ArenaCenter;
 			const float GridX = (HeadLoc.X - Center.X) / 100.0f + 16.0f;
 			const float GridY = (HeadLoc.Y - Center.Y) / 100.0f + 12.0f;
-			SendPilotPose(GridX, GridY, HeadRot.Yaw, PilotPC->IsBossFireHeld());
+			// Если VRPawn уже стреляет реальными снарядами-«шариками» (ServerFire), не дублируем огонь
+			// hitscan-путём через позу: патрон и попадание засчитывает /api/pilot/shot.
+			const float* LastBall = LastPilotBalls.Find(Slot);
+			const bool bPoseFire = Current->IsBossFireHeld() && (!LastBall || Elapsed - *LastBall > 1.5f);
+			SendPilotPose(Slot, GridX, GridY, HeadRot.Yaw, bPoseFire);
 		}
 	}
 

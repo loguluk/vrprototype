@@ -68,7 +68,7 @@ void UEllicMainMenuWidget::NativeOnInitialized()
 	};
 
 	AddText(TEXT("ELLIC · vrPrototype"), 30, FLinearColor(0.92f, 0.96f, 1.0f, 1.0f), 0.0f, 4.0f);
-	AddText(TEXT("ПК — сервер (Unreal + BossMode server). Шлем — клиент, подключается кнопкой client."), 13,
+	AddText(TEXT("ПК — сервер (Unreal + BossMode server). Шлем — клиент, подключение: Y слева."), 13,
 		FLinearColor(0.62f, 0.75f, 0.92f, 1.0f), 0.0f, 16.0f);
 
 	AddText(TEXT("Режим игры"), 16, FLinearColor(0.8f, 0.88f, 1.0f, 1.0f), 0.0f, 6.0f);
@@ -116,7 +116,7 @@ void UEllicMainMenuWidget::NativeOnInitialized()
 		S->SetHorizontalAlignment(HAlign_Fill);
 	}
 
-	AddText(TEXT("ПК: выберите режим и нажмите server.  Шлем: нажмите client — подключение к серверу ПК."), 12,
+	AddText(TEXT("ПК: выберите режим и нажмите server.  Шлем: Y слева — подключение, good / bad — результат."), 12,
 		FLinearColor(0.58f, 0.7f, 0.86f, 1.0f), 0.0f, 8.0f);
 
 	StatusText = AddText(TEXT(""), 14, FLinearColor(1.0f, 0.84f, 0.45f, 1.0f), 0.0f, 0.0f);

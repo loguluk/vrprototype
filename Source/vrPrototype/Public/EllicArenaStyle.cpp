@@ -4,25 +4,36 @@
 #include "Engine/StaticMesh.h"
 #include "Engine/Texture2D.h"
 
+namespace
+{
+	TWeakObjectPtr<UMaterialInterface> GCachedColorBase;
+	TWeakObjectPtr<UMaterialInterface> GCachedTextureBase;
+}
+
 namespace EllicArenaStyle
 {
+	void ResetMaterialCache()
+	{
+		GCachedColorBase.Reset();
+		GCachedTextureBase.Reset();
+	}
+
 	UMaterialInstanceDynamic* MakeColorMID(UObject* Outer, const FLinearColor& Color)
 	{
-		static TWeakObjectPtr<UMaterialInterface> CachedBase;
-		if (!CachedBase.IsValid())
+		if (!GCachedColorBase.IsValid())
 		{
 			UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Ellic/Materials/M_EllicUnlitColor.M_EllicUnlitColor"));
 			if (!Base)
 			{
 				Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Engine/EngineMaterials/DefaultMaterial.DefaultMaterial"));
 			}
-			CachedBase = Base;
+			GCachedColorBase = Base;
 		}
-		if (!CachedBase.IsValid())
+		if (!GCachedColorBase.IsValid())
 		{
 			return nullptr;
 		}
-		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(CachedBase.Get(), Outer);
+		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(GCachedColorBase.Get(), Outer);
 		if (MID)
 		{
 			MID->SetVectorParameterValue(FName(TEXT("Color")), Color);
@@ -36,21 +47,22 @@ namespace EllicArenaStyle
 		{
 			return nullptr;
 		}
-		static TWeakObjectPtr<UMaterialInterface> CachedTexBase;
-		if (!CachedTexBase.IsValid())
+		if (!GCachedTextureBase.IsValid())
 		{
+			// Never fall back to M_EllicUnlitColor here: it has no "Tex" parameter and its default
+			// Color is white, which used to make textured models look white/untextured.
 			UMaterialInterface* Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/ELLIC/Materials/M_EllicUnlitTexture.M_EllicUnlitTexture"));
 			if (!Base)
 			{
-				Base = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/Ellic/Materials/M_EllicUnlitColor.M_EllicUnlitColor"));
+				UE_LOG(LogTemp, Warning, TEXT("EllicArenaStyle: failed to load /Game/ELLIC/Materials/M_EllicUnlitTexture"));
 			}
-			CachedTexBase = Base;
+			GCachedTextureBase = Base;
 		}
-		if (!CachedTexBase.IsValid())
+		if (!GCachedTextureBase.IsValid())
 		{
 			return nullptr;
 		}
-		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(CachedTexBase.Get(), Outer);
+		UMaterialInstanceDynamic* MID = UMaterialInstanceDynamic::Create(GCachedTextureBase.Get(), Outer);
 		if (MID)
 		{
 			MID->SetTextureParameterValue(FName(TEXT("Tex")), Texture);

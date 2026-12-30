@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <title>ELLIC · Босс против зала</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -17,7 +17,7 @@
     <section id="lobbyScreen" class="screen active">
       <div id="lobbyInner">
         <div>
-          <div class="brand">Выбери персонажа и роль</div>
+          <div class="brand">Имя, аватар и роль</div>
           <div class="sub" id="lobbyPhaseText">Подключение…</div>
         </div>
         <div id="lobbyNotice" class="msg hidden"></div>
@@ -39,24 +39,7 @@
             <button id="btnStd" class="ghost">Вернуть стандартный</button>
             <span id="avatarMsg" class="small muted"></span>
           </div>
-          <div id="cropBox" class="hidden card" style="margin-top:8px;background:#0c1526">
-            <div class="small" style="color:#fde68a">Предпросмотр: картинка появится на экране зала и у других участников. На сервер уйдёт только миниатюра 256×256 без метаданных.</div>
-            <div class="row" style="margin-top:8px;align-items:flex-start">
-              <canvas id="cropCanvas" width="160" height="160" style="border-radius:50%;background:#111;flex:0 0 auto"></canvas>
-              <div class="col grow">
-                <label class="small muted">Масштаб <input id="cropZoom" type="range" min="1" max="3" step="0.05" value="1" style="width:100%"></label>
-                <label class="small muted">Сдвиг по X <input id="cropX" type="range" min="-50" max="50" value="0" style="width:100%"></label>
-                <label class="small muted">Сдвиг по Y <input id="cropY" type="range" min="-8" max="8" value="0" style="width:100%"></label>
-                <div class="row">
-                  <button id="cropConfirm" class="primary">Подтвердить</button>
-                  <button id="cropCancel" class="ghost">Отмена</button>
-                </div>
-              </div>
-            </div>
-          </div>
-          <div style="height:10px"></div>
-          <div class="small muted">Персонаж (характеристики одинаковые, отличается оформление)</div>
-          <div class="heroes" id="heroGrid"></div>
+          <div class="small muted" style="margin-top:8px">Выбранное фото сразу станет аватаром. Обрезка по центру — автоматически.</div>
         </div>
         <div class="card" id="roleCard">
           <div class="row" style="justify-content:space-between">
@@ -66,12 +49,27 @@
           <div id="roleStatus" class="small" style="margin:4px 0 8px"></div>
           <div class="roles" id="roleList"></div>
         </div>
+        <div class="card" id="enterWaitCard">
+          <button id="btnEnterWait" class="primary enterWaitBtn" disabled>Войти в комнату ожидания</button>
+          <div class="small muted" id="enterWaitHint" style="margin-top:8px">Укажите имя, выберите аватар и роль: пеший стрелок или турель.</div>
+        </div>
+        <div id="lobbyMsg" class="msg hidden"></div>
+        <div class="small muted" style="padding-bottom:16px">Совет: держи телефон горизонтально. Игра полностью в браузере — ничего скачивать не нужно.</div>
+      </div>
+    </section>
+
+    <!-- КОМНАТА ОЖИДАНИЯ -->
+    <section id="waitRoomScreen" class="screen">
+      <div id="waitRoomInner">
+        <div>
+          <div class="brand">Комната ожидания</div>
+          <div class="sub" id="waitRoomStatus">Ожидание начала игры…</div>
+        </div>
         <div class="card" id="waitCard">
           <div class="row">
             <span id="waitAvatar"></span>
             <div class="grow">
               <div style="font-weight:900;font-size:17px" id="waitName"></div>
-              <div class="small muted" id="waitHero"></div>
             </div>
             <span id="waitRole" class="chip"></span>
           </div>
@@ -79,8 +77,16 @@
           <div id="waitGoal" class="small" style="color:#fde68a"></div>
           <div id="waitJoin" class="small muted" style="margin-top:6px"></div>
         </div>
-        <div id="lobbyMsg" class="msg hidden"></div>
-        <div class="small muted" style="padding-bottom:16px">Совет: держи телефон горизонтально. Игра полностью в браузере — ничего скачивать не нужно.</div>
+        <div class="waitPulse">
+          <span class="spinner"></span>
+          <span id="waitRoomHint">Вы в комнате ожидания. Игра начнётся автоматически, когда оператор запустит раунд. Не закрывайте эту вкладку.</span>
+        </div>
+        <div class="card">
+          <div class="small muted" style="margin-bottom:6px">Сейчас в игре</div>
+          <div id="waitRoster" class="waitRoster"></div>
+        </div>
+        <button id="btnLeaveWait" class="ghost">← Имя, аватар и роль</button>
+        <div class="small muted" style="padding-bottom:16px">Совет: держи телефон горизонтально — управление удобнее.</div>
       </div>
     </section>
 
@@ -107,10 +113,10 @@
       </div>
       <div id="touchControls">
         <div id="dpad">
-          <div class="tbtn" id="btnUp" data-act="up">▲</div>
-          <div class="tbtn" id="btnLeft" data-act="left">⟲</div>
-          <div class="tbtn" id="btnRight" data-act="right">⟳</div>
-          <div class="tbtn" id="btnDown" data-act="down">▼</div>
+          <div class="tbtn" id="btnUp" data-act="up" aria-label="Вперёд">▲</div>
+          <div class="tbtn" id="btnLeft" data-act="left" aria-label="Повернуть влево">⟲</div>
+          <div class="tbtn" id="btnDown" data-act="down" aria-label="Назад">▼</div>
+          <div class="tbtn" id="btnRight" data-act="right" aria-label="Повернуть вправо">⟳</div>
         </div>
         <div id="turretTurn" class="hidden">
           <div class="tbtn" id="tLeft">⟲</div>
@@ -134,7 +140,8 @@
           <table class="resTable" id="resTable"></table>
         </div>
         <div class="card" id="resNext"></div>
-        <div class="small muted" style="padding-bottom:16px">Ждём решения оператора. Следующий раунд начнётся автоматически, профиль и подключение сохраняются.</div>
+        <button id="btnResultsHome" class="primary">← На начальный экран</button>
+        <div class="small muted" style="padding-bottom:16px">Можно изменить имя, аватар и роль. Новый раунд запускает оператор на ПК; подключение сохраняется.</div>
       </div>
     </section>
 

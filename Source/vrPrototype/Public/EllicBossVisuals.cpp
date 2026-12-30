@@ -1,4 +1,5 @@
 #include "EllicBossVisuals.h"
+#include "Components/TextRenderComponent.h"
 
 #include "Animation/SkeletalMeshActor.h"
 #include "Blueprint/UserWidget.h"
@@ -7,6 +8,7 @@
 #include "Components/StaticMeshComponent.h"
 #include "Components/WidgetComponent.h"
 #include "EllicArenaGameState.h"
+#include "EllicArenaPlayerController.h"
 #include "EllicArenaStyle.h"
 #include "EllicArenaTypes.h"
 #include "EllicBossWidgets.h"
@@ -17,6 +19,7 @@
 #include "GameFramework/PlayerController.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
+#include "Misc/CoreDelegates.h"
 #include "Net/UnrealNetwork.h"
 
 // ---------------------------------------------------------------------------
@@ -96,22 +99,135 @@ void AEllicBossVisuals::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 	DOREPLIFETIME(AEllicBossVisuals, Boxes);
 	DOREPLIFETIME(AEllicBossVisuals, SafePickups);
 	DOREPLIFETIME(AEllicBossVisuals, OpenPickups);
+	DOREPLIFETIME(AEllicBossVisuals, SupplyAvailable);
 	DOREPLIFETIME(AEllicBossVisuals, Hunters);
 	DOREPLIFETIME(AEllicBossVisuals, CabinState);
+	DOREPLIFETIME(AEllicBossVisuals, PilotCabinStates);
 }
 
 void AEllicBossVisuals::BeginPlay()
 {
 	Super::BeginPlay();
+	ForegroundDelegateHandle = FCoreDelegates::ApplicationHasEnteredForegroundDelegate.AddUObject(this, &AEllicBossVisuals::HandleAppEnteredForeground);
 	EnsureAssets();
 	RefreshSupplies();
 	RefreshHunters();
+}
+
+void AEllicBossVisuals::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	if (ForegroundDelegateHandle.IsValid())
+	{
+		FCoreDelegates::ApplicationHasEnteredForegroundDelegate.Remove(ForegroundDelegateHandle);
+		ForegroundDelegateHandle.Reset();
+	}
+	Super::EndPlay(EndPlayReason);
 }
 
 void AEllicBossVisuals::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	UpdateHunterWidgets();
+	UpdatePilotLabels();
+
+	// PICO pause/resume (headset sleep/wake) can drop the texture parameter of our runtime MIDs;
+	// rebuild them shortly after resume and verify them periodically as a safety net.
+	if (PendingHunterRebuilds > 0)
+	{
+		HunterRebuildTimer -= DeltaSeconds;
+		if (HunterRebuildTimer <= 0.0f)
+		{
+			--PendingHunterRebuilds;
+			HunterRebuildTimer = 1.0f;
+			RebuildHunterMaterials(true);
+		}
+	}
+	HunterMaterialCheckTimer -= DeltaSeconds;
+	if (HunterMaterialCheckTimer <= 0.0f)
+	{
+		HunterMaterialCheckTimer = 1.0f;
+		VerifyHunterMaterials();
+	}
+}
+
+void AEllicBossVisuals::HandleAppEnteredForeground()
+{
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: app entered foreground, scheduling hunter material rebuild"));
+	EllicArenaStyle::ResetMaterialCache();
+	PendingHunterRebuilds = 3;
+	HunterRebuildTimer = 0.25f;
+	HunterMaterialCheckTimer = 0.0f;
+}
+
+void AEllicBossVisuals::RebuildHunterMaterials(bool bReloadAssets)
+{
+	if (bReloadAssets)
+	{
+		EnsureAssets(true);
+	}
+	for (ASkeletalMeshActor* A : HunterActors)
+	{
+		if (IsValid(A))
+		{
+			ApplyHunterMaterials(A);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("EllicBoss: hunter materials rebuilt (hunters=%d, mesh=%s, albedo=%s, ncl=%s)"),
+		HunterActors.Num(), HunterMesh ? *HunterMesh->GetName() : TEXT("none"),
+		HunterAlbedo ? *HunterAlbedo->GetName() : TEXT("none"),
+		HunterAlbedoNcl ? *HunterAlbedoNcl->GetName() : TEXT("none"));
+}
+
+void AEllicBossVisuals::VerifyHunterMaterials()
+{
+	if (HunterActors.Num() == 0)
+	{
+		return;
+	}
+	bool bNeedsRebuild = false;
+	for (ASkeletalMeshActor* A : HunterActors)
+	{
+		if (!IsValid(A))
+		{
+			continue;
+		}
+		USkeletalMeshComponent* Comp = A->GetSkeletalMeshComponent();
+		if (!Comp)
+		{
+			continue;
+		}
+		const int32 NumMats = Comp->GetNumMaterials();
+		for (int32 MatIdx = 0; MatIdx < NumMats; ++MatIdx)
+		{
+			UTexture2D* ExpectedTex = HunterSlotTextures.IsValidIndex(MatIdx) ? HunterSlotTextures[MatIdx].Get() : HunterAlbedo.Get();
+			UMaterialInterface* CurMat = Comp->GetMaterial(MatIdx);
+			UMaterialInstanceDynamic* MID = Cast<UMaterialInstanceDynamic>(CurMat);
+			if (!MID)
+			{
+				bNeedsRebuild = true;
+				break;
+			}
+			const UMaterialInterface* Parent = MID->Parent;
+			if (ExpectedTex && Parent && Parent->GetName().Contains(TEXT("M_EllicUnlitTexture")))
+			{
+				UTexture* CurTex = MID->K2_GetTextureParameterValue(FName(TEXT("Tex")));
+				if (CurTex != ExpectedTex)
+				{
+					bNeedsRebuild = true;
+					break;
+				}
+			}
+		}
+		if (bNeedsRebuild)
+		{
+			break;
+		}
+	}
+	if (bNeedsRebuild)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("EllicBoss: hunter material lost texture parameter, rebuilding"));
+		RebuildHunterMaterials(false);
+	}
 }
 
 FVector AEllicBossVisuals::ArenaCenter() const
@@ -139,9 +255,9 @@ bool AEllicBossVisuals::GetLocalCamera(FVector& OutLoc, FRotator& OutRot) const
 	return false;
 }
 
-void AEllicBossVisuals::EnsureAssets()
+void AEllicBossVisuals::EnsureAssets(bool bForceReload)
 {
-	if (bAssetsReady)
+	if (bAssetsReady && !bForceReload)
 	{
 		return;
 	}
@@ -157,21 +273,36 @@ void AEllicBossVisuals::EnsureAssets()
 	if (!SupplyMatGlow) { SupplyMatGlow = EllicArenaStyle::MakeColorMID(this, FLinearColor(0.65f, 0.9f, 1.0f, 1.0f)); }
 
 	// Нормальная 3D-модель врага (не куб): скелетный мех SK_ISO_Mech.
-	HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/models/SK_ISO_Mech.SK_ISO_Mech")));
-	if (!HunterMesh)
+	if (bForceReload || !HunterMesh)
 	{
-		HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player.Player")));
+		HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/models/SK_ISO_Mech.SK_ISO_Mech")));
+		if (!HunterMesh)
+		{
+			HunterMesh = Cast<USkeletalMesh>(StaticLoadObject(USkeletalMesh::StaticClass(), nullptr, TEXT("/Game/blueprints/Player.Player")));
+		}
 	}
-	if (!HunterAlbedo)
+	if (bForceReload || !HunterAlbedo)
 	{
 		HunterAlbedo = Cast<UTexture2D>(StaticLoadObject(UTexture2D::StaticClass(), nullptr, TEXT("/Game/models/Bake_Mech_LOD2_albedo.Bake_Mech_LOD2_albedo")));
 	}
-	if (!HunterAlbedoNcl)
+	if (bForceReload || !HunterAlbedoNcl)
 	{
 		HunterAlbedoNcl = Cast<UTexture2D>(StaticLoadObject(UTexture2D::StaticClass(), nullptr, TEXT("/Game/models/Bake_Mech_LOD2_albedo_ncl1_1.Bake_Mech_LOD2_albedo_ncl1_1")));
 	}
+	HunterSlotTextures.Reset();
 	if (HunterMesh)
 	{
+		const TArray<FSkeletalMaterial>& MeshMats = HunterMesh->GetMaterials();
+		for (int32 i = 0; i < MeshMats.Num(); ++i)
+		{
+			const UMaterialInterface* M = MeshMats[i].MaterialInterface;
+			UTexture2D* Tex = (M && M->GetName().Contains(TEXT("LOD3")) && HunterAlbedoNcl) ? HunterAlbedoNcl.Get() : HunterAlbedo.Get();
+			if (!Tex)
+			{
+				Tex = HunterAlbedoNcl ? HunterAlbedoNcl.Get() : HunterAlbedo.Get();
+			}
+			HunterSlotTextures.Add(Tex);
+		}
 		const FBoxSphereBounds B = HunterMesh->GetBounds();
 		const float NativeHeight = FMath::Max(B.BoxExtent.Z * 2.0f, 1.0f);
 		HunterModelScale = 175.0f / NativeHeight; // рост стрелка ~1.75 м
@@ -179,6 +310,42 @@ void AEllicBossVisuals::EnsureAssets()
 		UE_LOG(LogTemp, Display, TEXT("EllicBoss: enemy shooter model loaded (%s), height=%.0f cm, scale=%.3f, albedo=%s"),
 			*HunterMesh->GetName(), NativeHeight * HunterModelScale, HunterModelScale,
 			(HunterAlbedo || HunterAlbedoNcl) ? TEXT("yes") : TEXT("no"));
+	}
+}
+
+void AEllicBossVisuals::ApplyHunterMaterials(ASkeletalMeshActor* A)
+{
+	if (!IsValid(A) || !HunterMesh)
+	{
+		return;
+	}
+	USkeletalMeshComponent* Comp = A->GetSkeletalMeshComponent();
+	if (!Comp)
+	{
+		return;
+	}
+	// The skeletal mesh is the actor ROOT. Apply the -90 Z correction in RefreshHunters'
+	// final actor rotation; a relative rotation here is overwritten by SetActorLocationAndRotation.
+	const int32 NumMats = Comp->GetNumMaterials();
+	for (int32 MatIdx = 0; MatIdx < NumMats; ++MatIdx)
+	{
+		UTexture2D* Tex = HunterSlotTextures.IsValidIndex(MatIdx) ? HunterSlotTextures[MatIdx].Get() : HunterAlbedo.Get();
+		if (!Tex)
+		{
+			Tex = HunterAlbedoNcl ? HunterAlbedoNcl.Get() : HunterAlbedo.Get();
+		}
+		// Арена без света (passthrough) — самосветящийся текстурный материал, как у старого робота ELLIC.
+		// If the texture material is unavailable, use a bright orange unlit colour instead of leaving
+		// the default (white) skeletal-mesh material or a white material without the Tex parameter.
+		UMaterialInterface* Mat = Tex ? EllicArenaStyle::MakeTextureMID(this, Tex) : nullptr;
+		if (!Mat)
+		{
+			Mat = EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.45f, 0.12f, 1.0f));
+		}
+		if (Mat)
+		{
+			Comp->SetMaterial(MatIdx, Mat);
+		}
 	}
 }
 
@@ -192,22 +359,46 @@ void AEllicBossVisuals::OnRep_Hunters()
 	RefreshHunters();
 }
 
-void AEllicBossVisuals::SetSupplies(const TArray<FVector>& InBoxes, const TArray<FVector>& InSafe, const TArray<FVector>& InOpen)
+void AEllicBossVisuals::OnRep_SupplyAvailability()
+{
+	UpdateSupplyVisibility();
+}
+
+void AEllicBossVisuals::UpdateSupplyVisibility()
+{
+	for (int32 i = 0; i < SupplyProps.Num(); ++i)
+	{
+		if (AEllicBossProp* Prop = SupplyProps[i])
+		{
+			const bool bAvailable = !SupplyAvailable.IsValidIndex(i) || SupplyAvailable[i] != 0;
+			Prop->SetActorHiddenInGame(!bAvailable);
+			Prop->SetActorTickEnabled(bAvailable);
+		}
+	}
+}
+
+void AEllicBossVisuals::SetSupplies(const TArray<FVector>& InBoxes, const TArray<FVector>& InSafe, const TArray<FVector>& InOpen, const TArray<uint8>& InAvailable)
 {
 	if (!HasAuthority())
 	{
 		return;
 	}
-	if (Boxes == InBoxes && SafePickups == InSafe && OpenPickups == InOpen)
+	const bool bPositionsChanged = Boxes != InBoxes || SafePickups != InSafe || OpenPickups != InOpen;
+	if (!bPositionsChanged && SupplyAvailable == InAvailable)
 	{
 		return;
 	}
 	Boxes = InBoxes;
 	SafePickups = InSafe;
 	OpenPickups = InOpen;
-	RefreshSupplies();
+	SupplyAvailable = InAvailable;
+	if (bPositionsChanged) RefreshSupplies();
+	else UpdateSupplyVisibility();
 	ForceNetUpdate();
-	UE_LOG(LogTemp, Display, TEXT("EllicBoss: auto supplies synced: boxes=%d safe=%d open=%d"), Boxes.Num(), SafePickups.Num(), OpenPickups.Num());
+	if (bPositionsChanged)
+	{
+		UE_LOG(LogTemp, Display, TEXT("EllicBoss: auto supplies synced: boxes=%d safe=%d open=%d"), Boxes.Num(), SafePickups.Num(), OpenPickups.Num());
+	}
 }
 
 void AEllicBossVisuals::SetHunters(const TArray<FBossHunterVis>& InHunters)
@@ -248,7 +439,57 @@ void AEllicBossVisuals::SetCabinState(const FBossCabinState& InState)
 		return;
 	}
 	CabinState = InState;
+	WaitingPilotState = InState;
+	WaitingPilotState.bActive = false;
 	ForceNetUpdate();
+}
+
+void AEllicBossVisuals::SetPilotCabinStates(const TArray<FBossCabinState>& States)
+{
+	if (!HasAuthority()) return;
+	PilotCabinStates = States;
+	ForceNetUpdate();
+}
+
+const FBossCabinState& AEllicBossVisuals::GetCabinState(int32 Slot) const
+{
+	if (Slot < 0) return CabinState;
+	for (const FBossCabinState& State : PilotCabinStates) if (State.Slot == Slot) return State;
+	WaitingPilotState = CabinState;
+	WaitingPilotState.bActive = false;
+	return WaitingPilotState;
+}
+
+void AEllicBossVisuals::UpdatePilotLabels()
+{
+	const AEllicArenaGameState* GS = GetWorld() ? GetWorld()->GetGameState<AEllicArenaGameState>() : nullptr;
+	if (!GS) return;
+	while (PilotLabels.Num() < GS->BossHeadsets.Num())
+	{
+		UTextRenderComponent* Label = NewObject<UTextRenderComponent>(this);
+		Label->SetupAttachment(Root);
+		Label->SetHorizontalAlignment(EHTA_Center);
+		Label->SetWorldSize(20.0f);
+		Label->SetTextRenderColor(FColor::Cyan);
+		Label->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		Label->RegisterComponent();
+		PilotLabels.Add(Label);
+	}
+	FVector Camera; FRotator Rotation;
+	const bool bCamera = GetLocalCamera(Camera, Rotation);
+	const AEllicArenaPlayerController* Local = GetWorld() ? Cast<AEllicArenaPlayerController>(GetWorld()->GetFirstPlayerController()) : nullptr;
+	for (int32 Slot = 0; Slot < PilotLabels.Num(); ++Slot)
+	{
+		UTextRenderComponent* Label = PilotLabels[Slot];
+		const bool bShow = GS->BossHeadsets.IsValidIndex(Slot) && GS->BossHeadsets[Slot]
+			&& GS->SlotHeadTransforms.IsValidIndex(Slot) && (!Local || Local->GetArenaSlot() != Slot);
+		Label->SetVisibility(bShow);
+		if (!bShow) continue;
+		Label->SetText(FText::FromString(FString::Printf(TEXT("ELLIC № %d"), Slot + 1)));
+		const FVector Location = GS->SlotHeadTransforms[Slot].GetLocation() + FVector(0, 0, 130.0f);
+		Label->SetWorldLocation(Location);
+		if (bCamera) Label->SetWorldRotation((Camera - Location).Rotation());
+	}
 }
 
 void AEllicBossVisuals::RefreshSupplies()
@@ -341,6 +582,7 @@ void AEllicBossVisuals::RefreshSupplies()
 	};
 	for (int32 i = 0; i < SafePickups.Num(); ++i) { SpawnPickup(SafePickups[i], false, i); }
 	for (int32 i = 0; i < OpenPickups.Num(); ++i) { SpawnPickup(OpenPickups[i], true, i + 4); }
+	UpdateSupplyVisibility();
 }
 
 void AEllicBossVisuals::RefreshHunters()
@@ -367,26 +609,10 @@ void AEllicBossVisuals::RefreshHunters()
 		if (Comp)
 		{
 			Comp->SetMobility(EComponentMobility::Movable);
-			// Вражеский робот в VR больше не боком: повёрнут на 90° влево относительно старой ориентации (-90 -> 0),
-			// чтобы смотреть туда же, куда направлен yaw охотника (actor yaw = H.Yaw).
-			Comp->SetRelativeRotation(FRotator(0.0f, 0.0f, 0.0f));
 			if (HunterMesh)
 			{
 				Comp->SetSkeletalMesh(HunterMesh);
-				// Арена без света (passthrough) — самосветящийся текстурный материал, как у старого робота ELLIC.
-				const int32 NumMats = Comp->GetNumMaterials();
-				for (int32 MatIdx = 0; MatIdx < NumMats; ++MatIdx)
-				{
-					const UMaterialInterface* CurMat = Comp->GetMaterial(MatIdx);
-					UTexture2D* Tex = (CurMat && CurMat->GetName().Contains(TEXT("LOD3")) && HunterAlbedoNcl) ? HunterAlbedoNcl : HunterAlbedo;
-					UMaterialInstanceDynamic* MID = Tex
-						? EllicArenaStyle::MakeTextureMID(this, Tex)
-						: EllicArenaStyle::MakeColorMID(this, FLinearColor(1.0f, 0.45f, 0.12f, 1.0f));
-					if (MID)
-					{
-						Comp->SetMaterial(MatIdx, MID);
-					}
-				}
+				ApplyHunterMaterials(A);
 			}
 			Comp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			Comp->SetGenerateOverlapEvents(false);
@@ -454,7 +680,7 @@ void AEllicBossVisuals::RefreshHunters()
 		if (H.bAlive)
 		{
 			const FVector Loc(Center.X + H.Rel.X, Center.Y + H.Rel.Y, Center.Z + HunterFloorZ);
-			A->SetActorLocationAndRotation(Loc, FRotator(0.0f, H.Yaw, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
+			A->SetActorLocationAndRotation(Loc, FRotator(0.0f, H.Yaw - 90.0f, 0.0f), false, nullptr, ETeleportType::TeleportPhysics);
 		}
 	}
 	UpdateHunterWidgets();

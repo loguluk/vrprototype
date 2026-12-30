@@ -35,14 +35,40 @@ public:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void PostLogin(APlayerController* NewPlayer) override;
 	virtual void Logout(AController* Exiting) override;
+	virtual FString InitNewPlayer(APlayerController* NewPlayerController, const FUniqueNetIdRepl& UniqueId, const FString& Options, const FString& Portal) override;
+	virtual void HandleStartingNewPlayer_Implementation(APlayerController* NewPlayer) override;
+	void RecoverHeadset(APlayerController* PC);
+
+protected:
+	virtual APlayerController* GetSlotPC(int32 Slot) const override;
+	virtual int32 FindSlot(const APlayerController* PC) const override;
+	virtual int32 GetSlotCount() const override { return Pilots.Num(); }
+	virtual int32 GetLanCapacity() const override { return 128; }
+
+public:
+
+	/** Boss-режим: «шарики» VRPawn (ServerFire) списывают патрон и засчитывают попадания в HTML-сервере. */
+	virtual void ProcessBossProjectiles(float DeltaSeconds) override;
+	void SendControlAction(const FString& Action);
+	void OpenHall() const;
+	const FString& GetBossPhase() const { return LastPhase; }
 
 private:
 	void StartBossWebServer();
-	void SendPilotPose(float GridX, float GridY, float Yaw, bool bFire);
+	void LaunchLocalBossWebServer();
+	void SendPilotPose(int32 Slot, float GridX, float GridY, float Yaw, bool bFire, bool bConnected = true);
+	void SendPilotShot(int32 Slot, const FString& HitKind, const FString& HunterPid, int32 BoxIndex, const FVector& Start, const FVector& End);
 	void RequestBossState();
 	void TeleportPilotToCenter();
+	void PlacePilot(int32 Slot);
+	UPROPERTY() TArray<TObjectPtr<APlayerController>> Pilots;
+	TArray<FString> PilotDeviceIds;
+	TMap<FString, int32> DeviceSlots;
+	TMap<int32, int32> PilotMagazines;
+	TMap<int32, float> LastPilotBalls;
 	FString HallUrl() const { return BossServerBase + TEXT("/hall"); }
 	FString PoseUrl() const { return BossServerBase + TEXT("/api/pilot/pose"); }
+	FString ShotUrl() const { return BossServerBase + TEXT("/api/pilot/shot"); }
 	FString StateUrl() const { return BossServerBase + TEXT("/api/sim_state"); }
 	FString HallCheckUrl() const { return BossServerBase + TEXT("/api/hall"); }
 
@@ -58,6 +84,7 @@ private:
 	TArray<FVector> PendingSupplyBoxes; // смещения от центра арены в см (x, y, 0)
 	TArray<FVector> PendingSupplySafe;
 	TArray<FVector> PendingSupplyOpen;
+	TArray<uint8> PendingSupplyAvailable; // boxes, then safe and open pickups; stable indices
 	FString SupplySig;
 	bool bSupplyUpdatePending = false;
 	bool bHuntersUpdatePending = false;
@@ -72,6 +99,13 @@ private:
 	bool bLoggedFirstTick = false;
 	bool bLoggedWaitingForPilot = false;
 	int32 PoseInFlight = 0;
+	TSet<int32> PoseSlotsInFlight;
+	int32 ShotInFlight = 0;
+	// Последний известный магазин пилота из HTML: при 0 патронов шарики мехбота не засчитываются.
+	int32 LastPilotMag = 0;
+	bool bPilotMagKnown = false;
+	// Когда VRPawn шлёт реальные снаряды-«шарики», огонь из позы (hitscan HTML) не дублируем.
+	float LastPilotBallSeenAt = -1000.0f;
 	int32 StateInFlight = 0;
 	int32 StateReqSeq = 0;
 	int32 StateAppliedSeq = 0;

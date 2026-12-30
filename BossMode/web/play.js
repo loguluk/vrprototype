@@ -6,15 +6,21 @@
   const SLOT = (new URLSearchParams(location.search).get('slot') || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16);
   const PID_KEY = 'ellic_boss_pid' + (SLOT ? '_' + SLOT : '');
   let pid = localStorage.getItem(PID_KEY) || null;
+  // Комната ожидания: игрок сам нажимает «Войти в комнату ожидания» после выбора персонажа и роли.
+  const WAIT_KEY = 'ellic_boss_waiting' + (SLOT ? '_' + SLOT : '');
+  let waitingRoom = false;
+  try { waitingRoom = sessionStorage.getItem(WAIT_KEY) === '1'; } catch (e) { waitingRoom = false; }
   let state = null, meta = { avatars: [], heroes: [] }, joined = false;
   let pollTimer = null, pollBusy = false, lastEventId = 0;
   let noticeMsg = '', noticeOk = false, noticeUntil = 0;
+  let stateAt = 0;
   let input = { up: false, down: false, left: false, right: false, fire: false };
   let keyInput = { up: false, down: false, left: false, right: false };
   const keysHeld = new Set();
   let btnPtrs = { up: new Set(), down: new Set(), left: new Set(), right: new Set(), fire: new Set() };
   let turret = { yaw: 0, fire: false, init: false, dragId: null, lastX: 0, turning: 0 };
-  let crop = { img: null, zoom: 1, x: 0, y: 0 };
+  let avatarUploadBusy = false;
+  let resultsHomeRound = -1;
   let lastPhase = '', lastRound = 0;
   let alertUntil = 0, lastHp = null, lastHull = null, lastArmor = null, lastAmmo = null;
   let canvas = null, ctx = null, viewW = 0, viewH = 0, rafRun = false, lastRaf = 0;
@@ -22,6 +28,22 @@
   let hunterYaw = null, hunterTurnVel = 0;
   let lastInputSent = 0, lastTurretSent = 0;
 
+  function saveWaiting(v) {
+    waitingRoom = !!v;
+    try { if (v) sessionStorage.setItem(WAIT_KEY, '1'); else sessionStorage.removeItem(WAIT_KEY); } catch (e) {}
+  }
+  function enterWaitingRoom() {
+    const p = myProfile();
+    if (!p || !p.role) { msg('Сначала выберите роль', false); return; }
+    if (!state || !['lobby', 'results'].includes(state.phase)) return;
+    saveWaiting(true);
+    B.playBeep(780, 0.06);
+    applyState();
+  }
+  function leaveWaitingRoom() {
+    saveWaiting(false);
+    applyState();
+  }
   function msg(text, ok) { noticeMsg = text || ''; noticeOk = !!ok; noticeUntil = Date.now() + 4000; renderLobbyNotice(); }
   function renderLobbyNotice() {
     const el = $('lobbyNotice');
@@ -37,18 +59,18 @@
     const p = myProfile();
     return p ? p.role : null;
   }
-  function heroInfo(id) { return (meta.heroes || []).find(h => h.id === id) || { id: 'iskra', name: 'Искра', color: '#ff8a3d', weapon: 'Плазма-карабин' }; }
+  function heroInfo() { return { id: 'iskra', color: '#ff8a3d' }; }
   function publicMode() { return state ? (state.game_mode || (state.combat && state.combat.mode) || 'timed') : 'timed'; }
   function publicGoal() { return state ? (state.game_goal != null ? state.game_goal : (state.combat && state.combat.goal) || 0) : 0; }
 
   function goalText(role, mode, goal) {
     const isHunter = role && role.type === 'hunter';
     if (mode === 'to_win') {
-      return isHunter ? `Цель охотников: разрушить корпус ELLIC раньше, чем экипаж нанесёт ${goal} урона.`
-                      : `Цель экипажа: нанести охотникам ${goal} урона и сохранить корпус ELLIC.`;
+      return isHunter ? `Цель пеших стрелков: разрушить ELLIC раньше, чем он нанесёт ${goal} урона.`
+                      : `Цель ELLIC: нанести пешим стрелкам ${goal} урона и сохранить корпус.`;
     }
     return isHunter ? 'Бой на время: разрушьте корпус ELLIC или нанесите больше урона к концу раунда.'
-                     : 'Бой на время: сохраните корпус ELLIC и нанесите больше урона, чем охотники, к концу раунда.';
+                     : 'Бой на время: сохраните корпус ELLIC и нанесите больше урона, чем пешие стрелки.';
   }
 
   // ---------------------------------------------------------------- boot/poll
@@ -112,37 +134,32 @@
       const el = ev.target.closest('[data-av]'); if (!el) return;
       action({ type: 'use_std_avatar', std_avatar: el.getAttribute('data-av') });
     });
-    // heroes
-    $('heroGrid').innerHTML = (meta.heroes || []).map(h =>
-      `<div class="hero-opt" data-hero="${h.id}"><div class="hero-icon" style="background:${h.color}">${B.esc(h.name[0])}</div><div><div style="font-weight:800">${B.esc(h.name)}</div><div class="small muted">${B.esc(h.role)} · ${B.esc(h.weapon)}</div></div></div>`).join('');
-    $('heroGrid').addEventListener('click', ev => {
-      const el = ev.target.closest('[data-hero]'); if (!el) return;
-      action({ type: 'set_profile', hero: el.getAttribute('data-hero') });
-    });
     $('nameInput').addEventListener('change', () => action({ type: 'set_profile', name: $('nameInput').value.trim() }));
     $('btnStd').addEventListener('click', () => { const p = myProfile(); if (p) action({ type: 'use_std_avatar', std_avatar: p.std_avatar || 's1' }); });
     $('btnUpload').addEventListener('click', () => $('avatarFile').click());
-    $('avatarFile').addEventListener('change', ev => {
+    $('avatarFile').addEventListener('change', async ev => {
       const f = ev.target.files && ev.target.files[0]; ev.target.value = '';
-      if (!f) return;
+      if (!f || avatarUploadBusy) return;
       if (!/^image\//.test(f.type)) { $('avatarMsg').textContent = 'Это не изображение'; return; }
-      const img = new Image();
-      const url = URL.createObjectURL(f);
-      img.onload = () => { crop.img = img; crop.zoom = 1; crop.x = 0; crop.y = 0; $('cropZoom').value = '1'; $('cropX').value = '0'; $('cropY').value = '0'; $('cropBox').classList.remove('hidden'); drawCrop(); };
-      img.onerror = () => { $('avatarMsg').textContent = 'Не удалось открыть файл'; };
-      img.src = url;
-    });
-    ['cropZoom', 'cropX', 'cropY'].forEach(id => $(id).addEventListener('input', () => {
-      crop.zoom = parseFloat($('cropZoom').value) || 1; crop.x = parseFloat($('cropX').value) || 0; crop.y = parseFloat($('cropY').value) || 0; drawCrop();
-    }));
-    $('cropCancel').addEventListener('click', () => { $('cropBox').classList.add('hidden'); crop.img = null; });
-    $('cropConfirm').addEventListener('click', async () => {
-      const dataUrl = cropCanvasData();
-      $('cropBox').classList.add('hidden');
+      avatarUploadBusy = true;
       $('avatarMsg').textContent = 'Отправка…';
-      const r = await action({ type: 'upload_avatar', data: dataUrl });
-      $('avatarMsg').textContent = r.ok ? 'Аватар сохранён' : ('Ошибка: ' + (r.error || 'не удалось'));
-      if (!r.ok) { /* прежний аватар сохранён */ }
+      $('btnUpload').disabled = true;
+      const url = URL.createObjectURL(f);
+      try {
+        const img = new Image();
+        await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; img.src = url; });
+        const c = document.createElement('canvas'); c.width = c.height = 256;
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
+        const r = await action({ type: 'upload_avatar', data: c.toDataURL('image/png') });
+        $('avatarMsg').textContent = r.ok ? 'Аватар сохранён' : ('Ошибка: ' + (r.error || 'не удалось'));
+      } catch (e) {
+        $('avatarMsg').textContent = 'Не удалось открыть файл. Прежний аватар сохранён.';
+      } finally {
+        URL.revokeObjectURL(url);
+        avatarUploadBusy = false;
+        $('btnUpload').disabled = state.custom_avatars_enabled === false;
+      }
     });
     $('roleList').addEventListener('click', ev => {
       const el = ev.target.closest('[data-role]'); if (!el) return;
@@ -151,34 +168,22 @@
       else if (role === 'turret') action({ type: 'set_role', role: 'turret', machine_id: el.getAttribute('data-mid'), seat: parseInt(el.getAttribute('data-seat'), 10) });
     });
     $('btnLeaveRole').addEventListener('click', () => action({ type: 'set_role', role: 'none' }));
-    $('avatarFile').addEventListener('cancel', () => { $('cropBox').classList.add('hidden'); crop.img = null; });
+    $('btnEnterWait').addEventListener('click', enterWaitingRoom);
+    $('btnLeaveWait').addEventListener('click', leaveWaitingRoom);
+    $('btnResultsHome').addEventListener('click', () => {
+      resultsHomeRound = state.round;
+      saveWaiting(false);
+      applyState();
+    });
     $('lobbyPhaseText').textContent = 'Готово';
     setupTouch();
-  }
-  function drawCrop() {
-    const c = $('cropCanvas'); if (!c || !crop.img) return;
-    const g = c.getContext('2d'); const S = c.width;
-    g.clearRect(0, 0, S, S); g.fillStyle = '#0c1526'; g.fillRect(0, 0, S, S);
-    const im = crop.img; const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
-    const base = Math.max(S / iw, S / ih) * crop.zoom;
-    const w = iw * base, h = ih * base;
-    const x = (S - w) / 2 + (crop.x / 100) * S; const y = (S - h) / 2 + (crop.y / 8) * S * 0.25;
-    g.drawImage(im, x, y, w, h);
-  }
-  function cropCanvasData() {
-    const c = document.createElement('canvas'); c.width = 256; c.height = 256;
-    const g = c.getContext('2d'); const im = crop.img; const S = 256;
-    const iw = im.naturalWidth || im.width, ih = im.naturalHeight || im.height;
-    const base = Math.max(S / iw, S / ih) * crop.zoom;
-    const w = iw * base, h = ih * base;
-    const x = (S - w) / 2 + (crop.x / 100) * S; const y = (S - h) / 2 + (crop.y / 8) * S * 0.25;
-    g.drawImage(im, x, y, w, h);
-    return c.toDataURL('image/png');
+    setupZoomGuard();
   }
 
   // ---------------------------------------------------------------- state apply
   function applyState() {
     if (!state) return;
+    stateAt = performance.now();
     const ph = state.phase;
     // события
     if (state.events && state.events.length) {
@@ -192,29 +197,39 @@
     // переходы фаз
     if (ph !== lastPhase) {
       if (ph === 'playing') {
+        resultsHomeRound = -1;
         clearInputs(false); turret.fire = false; turret.init = false; lastHp = lastHull = lastArmor = lastAmmo = null;
         B.playBeep(880, 0.08); setTimeout(() => B.playBeep(1100, 0.1), 110);
         if (!rafRun) { rafRun = true; requestAnimationFrame(frame); }
       } else {
         clearInputs(true);
       }
+      // После экрана результатов в лобби игрок снова подтверждает вход в комнату ожидания.
+      if (ph === 'lobby' && lastPhase === 'results') saveWaiting(false);
       lastPhase = ph;
     }
+    // Если роль освободили (оператор/таймаут) — выходим из комнаты ожидания в лобби.
+    if (waitingRoom && (!myProfile() || !myRole())) saveWaiting(false);
     if (ph === 'playing' && state.round !== lastRound) { lastRound = state.round; lastHp = lastHull = lastArmor = lastAmmo = null; }
 
-    const lobby = $('lobbyScreen'), game = $('gameView'), res = $('resultsScreen'), cd = $('countdownOverlay');
-    lobby.classList.remove('active'); game.classList.remove('active'); res.classList.remove('active');
+    const lobby = $('lobbyScreen'), waitRoom = $('waitRoomScreen'), game = $('gameView'), res = $('resultsScreen'), cd = $('countdownOverlay');
+    lobby.classList.remove('active'); waitRoom.classList.remove('active'); game.classList.remove('active'); res.classList.remove('active');
     cd.style.display = 'none';
     // В бою/паузе канвас и сенсорные кнопки занимают весь экран устройства (без верхней полосы).
     document.body.classList.toggle('in-game', ph === 'playing' || ph === 'paused');
     document.body.classList.toggle('portrait', window.innerHeight > window.innerWidth);
-    if (ph === 'lobby' || ph === 'countdown') {
-      lobby.classList.add('active');
-      renderLobby();
+    if (ph === 'lobby' || ph === 'countdown' || (ph === 'results' && resultsHomeRound === state.round)) {
+      if (waitingRoom && myRole()) {
+        waitRoom.classList.add('active');
+        renderWaitingRoom();
+      } else {
+        if (waitingRoom) saveWaiting(false);
+        lobby.classList.add('active');
+        renderLobby();
+      }
       if (ph === 'countdown') {
         cd.style.display = 'flex';
         const role = myRole();
-        const c = state.combat || {};
         $('cdNum').textContent = String(Math.max(1, Math.ceil(state.countdown || 1)));
         $('cdRound').textContent = `Раунд ${state.round + 1} · ${B.modeLabel(publicMode())}`;
         $('cdRole').textContent = role ? B.roleLabel(role) : 'Роль не выбрана';
@@ -266,17 +281,16 @@
     $('myNum').textContent = '#' + p.num;
     $('myAvatarBig').innerHTML = B.avatarHTML(p, null, 'lg', meta);
     document.querySelectorAll('#avatarGrid .avatar-opt').forEach(el => el.classList.toggle('sel', p.avatar !== 'custom' && el.getAttribute('data-av') === p.std_avatar));
-    document.querySelectorAll('#heroGrid .hero-opt').forEach(el => el.classList.toggle('sel', el.getAttribute('data-hero') === p.hero));
     const role = p.role || null;
     const isPilot = role && role.type === 'pilot';
-    const open = state.roles_open && state.phase === 'lobby' && !isPilot;
+    const open = state.roles_open && ['lobby', 'results'].includes(state.phase) && !isPilot;
     const rs = $('roleStatus');
     if (isPilot) rs.innerHTML = '<span style="color:#fde68a">Вы пилот. Управление на телефоне отключено — играйте в штатном клиенте (для теста — симулятор пилота на ПК).</span>';
     else if (!state.roles_open) rs.innerHTML = '<span style="color:#fda4af">Набор ролей закрыт оператором.</span>';
     else if (state.phase === 'countdown') rs.textContent = 'Состав зафиксирован на раунд.';
     else rs.innerHTML = '<span class="muted">Выберите роль. Место закрепляется за первым подтвердившим сервером.</span>';
     let html = '';
-    html += `<button class="role-btn ${role && role.type === 'hunter' ? 'sel' : ''}" data-role="hunter" ${open ? '' : 'disabled'}><span class="em">🏃</span><span><div>Пеший стрелок</div><div class="small muted">Охотники · вид от первого лица</div></span></button>`;
+    html += `<button class="role-btn ${role && role.type === 'hunter' ? 'sel' : ''}" data-role="hunter" ${open ? '' : 'disabled'}><span class="em">🏃</span><span><div>Пеший стрелок</div><div class="small muted">Пеший бой · вид от первого лица</div></span></button>`;
     for (const m of (state.machines || [])) {
       if (!m.connected) continue;
       for (const t of (m.turrets || [])) {
@@ -293,21 +307,56 @@
     const upBtn = $('btnUpload');
     if (upBtn) {
       const allowed = state.custom_avatars_enabled !== false;
-      upBtn.disabled = !allowed;
+      upBtn.disabled = !allowed || avatarUploadBusy;
       upBtn.title = allowed ? '' : 'Загрузка своих аватаров отключена оператором';
       if (!allowed && $('avatarMsg').textContent === '') $('avatarMsg').textContent = 'Загрузка своих аватаров отключена оператором';
     }
-    // wait card
-    $('waitAvatar').innerHTML = B.avatarHTML(p, B.teamOfRole(role), 'lg', meta);
-    $('waitName').textContent = B.displayName(p);
-    const h = heroInfo(p.hero);
-    $('waitHero').textContent = `Персонаж: ${h.name} (${h.role}) · ${h.weapon}`;
-    const wr = $('waitRole');
-    wr.textContent = B.roleLabel(role); wr.className = 'chip ' + (B.teamOfRole(role) || '');
-    $('waitGoal').textContent = goalText(role, publicMode(), publicGoal());
-    $('waitJoin').textContent = role ? 'Ты в игре. Ждём старта — оператор запустит отсчёт.' : 'Выберите роль, чтобы попасть в раунд.';
+    // Кнопка входа в комнату ожидания: активна только когда выбрана роль.
+    const enterBtn = $('btnEnterWait'), enterHint = $('enterWaitHint');
+    if (enterBtn) enterBtn.disabled = !role || !['lobby', 'results'].includes(state.phase);
+    if (enterHint) {
+      enterHint.textContent = role
+        ? `Ваша роль: ${B.roleLabel(role)}. Войдите в комнату ожидания — раунд запустит оператор.`
+        : 'Укажите имя, выберите аватар и роль: пеший стрелок или турель.';
+    }
     // crop avatar message
     if ($('avatarMsg').textContent === 'Отправка…') { /* ждём ответ */ }
+  }
+
+  // ---------------------------------------------------------------- waiting room render
+  function renderWaitingRoom() {
+    const p = myProfile(); if (!p) return;
+    const role = p.role || null;
+    const cd = state.phase === 'countdown';
+    $('waitRoomStatus').textContent = cd
+      ? `Идёт отсчёт · раунд ${state.round + 1} — игра вот-вот начнётся!`
+      : `Ожидание начала игры · лобби · раунд ${state.round + 1} · ${B.modeLabel(publicMode())}`;
+    $('waitAvatar').innerHTML = B.avatarHTML(p, B.teamOfRole(role), 'lg', meta);
+    $('waitName').textContent = B.displayName(p);
+    const wr = $('waitRole');
+    wr.textContent = B.roleLabel(role); wr.className = 'chip ' + (B.teamOfRole(role) || '');
+    $('waitGoal').textContent = role ? goalText(role, publicMode(), publicGoal()) : '';
+    $('waitJoin').textContent = cd ? 'Игра начинается…' : 'Вы в комнате ожидания. Оператор запустит отсчёт — бой начнётся автоматически.';
+    $('waitRoomHint').textContent = cd
+      ? 'Приготовьтесь: после отсчёта откроется арена и управление.'
+      : 'Ждите в этой вкладке. Когда оператор запустит раунд, игра начнётся автоматически.';
+    const list = (state.players || []).filter(x => x.online && x.role);
+    const roster = $('waitRoster');
+    if (!list.length) {
+      roster.innerHTML = '<div class="small muted">Пока никто не выбрал роль. Вы будете первым.</div>';
+    } else {
+      roster.innerHTML = list.map(x => {
+        const me = x.id === pid;
+        return `<div class="waitRow ${me ? 'me' : ''}">${B.avatarHTML(x, B.teamOfRole(x.role), 'sm', meta)}<span class="nm">${B.esc(x.name)} #${x.num}${me ? ' <span class="badge">ВЫ</span>' : ''}</span><span class="rl">${B.esc(B.roleLabel(x.role))}${x.online ? '' : ' · нет связи'}</span></div>`;
+      }).join('');
+    }
+    // если открыт оверлей отсчёта — обновим и его
+    if (cd) {
+      $('cdNum').textContent = String(Math.max(1, Math.ceil(state.countdown || 1)));
+      $('cdRound').textContent = `Раунд ${state.round + 1} · ${B.modeLabel(publicMode())}`;
+      $('cdRole').textContent = role ? B.roleLabel(role) : 'Роль не выбрана';
+      $('cdGoal').textContent = role ? goalText(role, publicMode(), publicGoal()) : '';
+    }
   }
 
   // ---------------------------------------------------------------- results render
@@ -315,7 +364,7 @@
     const r = state.results; if (!r) return;
     $('resTitle').textContent = B.winnerLabel(r.winner);
     $('resReason').textContent = `Раунд ${r.round} · ${r.reason}`;
-    $('resScore').innerHTML = `<span class="team-crew">Экипаж ELLIC: ${r.crew_score}</span> &nbsp;—&nbsp; <span class="team-hunters">Охотники: ${r.hunters_score}</span>`;
+    $('resScore').innerHTML = `<span class="team-crew">ELLIC: ${r.crew_score}</span> &nbsp;—&nbsp; <span class="team-hunters">Пешие стрелки: ${r.hunters_score}</span>`;
     const rows = (r.ranking || []).map(row => {
       const meRow = row.pid === pid;
       const prize = row.rank <= 3 ? 'prize' : '';
@@ -338,6 +387,10 @@
 
   // ---------------------------------------------------------------- game HUD
   function currentRole() { const p = myProfile(); return p ? p.role : null; }
+  function ownMachine() {
+    const c = state && state.combat, role = currentRole();
+    return c && ((c.machines || [c.machine]).find(m => role && m.id === role.machine_id) || c.machine);
+  }
   function findHunterState(role) {
     if (!state || !state.combat || !state.combat.hunters) return null;
     if (!role || role.type !== 'hunter') return null;
@@ -346,11 +399,11 @@
   function findTurretState(role) {
     if (!state || !state.combat || !state.combat.machine) return null;
     if (!role || role.type !== 'turret') return null;
-    return (state.combat.machine.turrets || []).find(t => t.pid === pid) || null;
+    return (ownMachine().turrets || []).find(t => t.pid === pid) || null;
   }
   function renderGameHUD() {
     if (!state || !state.combat) return;
-    const c = state.combat, meP = myProfile(), p = meP, role = p ? p.role : null;
+    const c = Object.assign({}, state.combat, { machine: ownMachine() }), meP = myProfile(), p = meP, role = p ? p.role : null;
     const comp = { paused: state.phase === 'paused', playing: state.phase === 'playing' };
     if (!role) { showWaitOverlay('Бой идёт', 'Вы ждёте следующего раунда. Профиль и роль сохранятся.'); hideControls(); return; }
     const isHunter = role.type === 'hunter', isTurret = role.type === 'turret', isPilot = role.type === 'pilot';
@@ -385,13 +438,13 @@
     } else dead.classList.remove('active');
     // HUD self
     const team = B.teamOfRole(role);
-    $('hudSelf').innerHTML = `${B.avatarHTML(p, team, 'sm', meta)}<div><div class="who">${B.esc(p.name)} <span class="badge">ВЫ</span></div><div class="lbl">${B.roleLabel(role)} · ${B.esc(heroInfo(p.hero).name)}</div></div>`;
+    $('hudSelf').innerHTML = `${B.avatarHTML(p, team, 'sm', meta)}<div><div class="who">${B.esc(p.name)} <span class="badge">ВЫ</span></div><div class="lbl">${B.roleLabel(role)}${isTurret || isPilot ? ' · ' + B.esc(c.machine.name) : ''}</div></div>`;
     // mid
     const mode = c.mode || 'timed', goal = c.goal || 0;
     let mid = `<div>Раунд ${c.round}</div>`;
     if (mode === 'timed') mid += `<div style="font-size:18px;font-weight:900">⏱ ${B.fmtTime(c.time_left)}</div>`;
     else mid += `<div style="font-weight:800">Цель экипажа: ${c.crew_score} / ${goal}</div>`;
-    mid += `<div class="small"><span class="team-crew">Экипаж ${c.crew_score}</span> · <span class="team-hunters">Охотники ${c.hunter_score}</span></div>`;
+    mid += `<div class="small"><span class="team-crew">ELLIC ${c.crew_score}</span> · <span class="team-hunters">Пешие стрелки ${c.hunter_score}</span></div>`;
     $('hudMid').innerHTML = mid;
     // right: machine or hunter state
     let right = '';
@@ -586,13 +639,44 @@
     document.addEventListener('visibilitychange', () => { if (document.hidden) clearInputs(true); });
     window.addEventListener('blur', () => clearInputs(true));
     window.addEventListener('resize', () => { resizeCanvas(); updateOrientation(); });
-    window.addEventListener('orientationchange', () => { updateOrientation(); requestAnimationFrame(() => resizeCanvas()); });
+    window.addEventListener('orientationchange', () => {
+      updateOrientation();
+      scheduleResize();
+    });
     if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => { updateOrientation(); requestAnimationFrame(() => resizeCanvas()); });
-      window.visualViewport.addEventListener('scroll', () => { requestAnimationFrame(() => resizeCanvas()); });
+      window.visualViewport.addEventListener('resize', () => { updateOrientation(); scheduleResize(); });
+      window.visualViewport.addEventListener('scroll', () => { try { window.scrollTo(0, 0); } catch (e) {} scheduleResize(); });
     }
     updateOrientation();
     document.body.addEventListener('touchstart', () => {}, { passive: true });
+  }
+  // После поворота телефона некоторые браузеры сообщают старые размеры — пересчитываем несколько раз.
+  function scheduleResize() {
+    requestAnimationFrame(() => resizeCanvas());
+    setTimeout(() => { try { window.scrollTo(0, 0); } catch (e) {} resizeCanvas(); }, 120);
+    setTimeout(() => resizeCanvas(), 350);
+  }
+  // Полный запрет самостоятельного масштабирования страницы на телефоне:
+  // щипок двумя пальцами, двойное касание и «жест» iOS Safari. Арена всегда вписана в экран
+  // в текущей ориентации (портрет/ландшафт), управление не теряется.
+  // Важно: в игре двухпальцевые нажатия (поворот + огонь) — это штатное управление, поэтому
+  // в in-game масштаб блокируется через CSS touch-action:none на слоях игры, а не отменой касаний.
+  function setupZoomGuard() {
+    const block = ev => { if (ev.cancelable) ev.preventDefault(); };
+    // iOS Safari pinch (gesture*), Chrome/Android double-tap zoom (dblclick), Ctrl+wheel на ПК.
+    document.addEventListener('gesturestart', block, { passive: false });
+    document.addEventListener('gesturechange', block, { passive: false });
+    document.addEventListener('gestureend', block, { passive: false });
+    document.addEventListener('dblclick', block, { passive: false });
+    document.addEventListener('wheel', ev => { if (ev.ctrlKey) block(ev); }, { passive: false });
+    // Вне боя (лобби/комната ожидания) щипок двумя пальцами тоже не масштабирует страницу:
+    // вертикальная прокрутка одним пальцем при этом работает.
+    document.addEventListener('touchmove', ev => {
+      if (document.body.classList.contains('in-game')) return;
+      if (ev.touches && ev.touches.length > 1) block(ev);
+    }, { passive: false });
+    // Safari: не даём «залипнуть» увеличенному виду после смены ориентации/возврата к вкладке.
+    window.addEventListener('pageshow', () => { try { window.scrollTo(0, 0); } catch (e) {} scheduleResize(); });
   }
   function norm(a) { a = a % 360; if (a > 180) a -= 360; if (a < -180) a += 360; return a; }
   function onInputChanged() {
@@ -719,7 +803,6 @@
     const yaw = yawDeg * Math.PI / 180;
     const fovDeg = 78, halfFov = fovDeg * Math.PI / 360;
     const tanHalf = Math.tan(halfFov);
-    const horizon = H * 0.5;
     const focal = (W * 0.5) / tanHalf;
     // ??????? ????? ?????? VR-????? vrPrototype: ????? (cx,cy), ?????? 10 ?, ???????? 1.15 ?, ???? (cx, cy?15.5)
     const cx = map.cx != null ? map.cx : 16, cy = map.cy != null ? map.cy : 12;
@@ -727,6 +810,14 @@
     const role = localMe.role;
     const isHunterView = role && role.type === 'hunter';
     const eye = isHunterView ? 1.6 : 1.72;
+    // Прицел (центр экрана) должен смотреть на врага, а не над ним. Камера чуть наклонена вниз:
+    // центральный луч проходит через корпус цели (≈0.8 м) на средней дистанции боя. Горизонт
+    // поднимается на focal*tan(pitch), поэтому ступни/спрайты остаются на полу, а перекрестие
+    // оказывается на уровне груди врага на любой разумной дистанции (вертикального прицела нет).
+    const aimTargetZ = 0.8;
+    const aimRefDist = isHunterView ? 7.5 : 8.0;
+    const pitchTan = Math.max(0, (eye - aimTargetZ) / aimRefDist);
+    const horizon = H * 0.5 - focal * pitchTan;
     const cosY = Math.cos(yaw), sinY = Math.sin(yaw);
     // ???? ? ??????? ???
     let g = ctx.createLinearGradient(0, 0, 0, horizon);
@@ -799,15 +890,20 @@
       add(tx, ty, Math.hypot(tx - px, ty - py), 'tree', {}, 2.2);
     }
     // ???????, ????????????? ??????????? ???????? ?? ?????
-    for (const b of (map.boxes || [])) add(b.x, b.y, Math.hypot(b.x - px, b.y - py), 'box', b, 0.62);
-    for (const pk of (map.pickups || [])) add(pk.x, pk.y, Math.hypot(pk.x - px, pk.y - py), 'pickup', pk, 0.55);
+    for (const b of (map.boxes || [])) if (b.ready !== false) add(b.x, b.y, Math.hypot(b.x - px, b.y - py), 'box', b, 0.62);
+    for (const pk of (map.pickups || [])) if (pk.ready !== false) add(pk.x, pk.y, Math.hypot(pk.x - px, pk.y - py), 'pickup', pk, 0.55);
     if (isHunterView) {
-      add(m.x, m.y, Math.hypot(m.x - px, m.y - py), 'machine', m, 1.5);
+      for (const machine of (c.machines || [m])) {
+        if (machine.hull > 0) add(machine.x, machine.y, Math.hypot(machine.x - px, machine.y - py), 'machine', machine, 1.5);
+      }
       for (const h of (c.hunters || [])) {
         if (h.pid === pid || !h.alive || h.inactive) continue;
         add(h.x, h.y, Math.hypot(h.x - px, h.y - py), 'hunter', h, 0.55);
       }
     } else if (role.type === 'turret' || role.type === 'pilot') {
+      for (const machine of (c.machines || [m])) {
+        if (machine.id !== ownMachine().id && machine.hull > 0) add(machine.x, machine.y, Math.hypot(machine.x - px, machine.y - py), 'machine', machine, 1.5);
+      }
       for (const h of (c.hunters || [])) {
         if (!h.alive || h.inactive || !h.online) continue;
         add(h.x, h.y, Math.hypot(h.x - px, h.y - py), 'hunter', h, 0.55);
@@ -833,12 +929,86 @@
       else if (sp.kind === 'pickup') drawPickupSprite(ctx, sx, bottom, scale, sp.data, ts, state, localMe);
       drawLabelsForSprite(ctx, sp, sx, bottom, scale, W, H, meta, role, state, ts);
     }
-    // ??? ?????? ?? ??????? ????
+    // трассировки выстрелов (игрок видит свои и чужие очереди/попадания)
+    drawShotTracers(ctx, W, H, project, focal, eye, role, state, px, py, yawDeg, meta);
     // лёгкая виньетка для глубины кадра
     let vg = ctx.createRadialGradient(W * 0.5, H * 0.5, Math.min(W, H) * 0.36, W * 0.5, H * 0.5, Math.max(W, H) * 0.72);
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.4)');
     ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
     drawViewModel(ctx, W, H, role, meta, state, localMe, ts);
+  }
+  const TRACER_LIFE = 0.24;
+  function colorA(hex, a) {
+    const h = String(hex || '#38bdf8').replace('#', '');
+    const v = h.length === 3 ? h.split('').map(c => c + c).join('') : h.padEnd(6, '0').slice(0, 6);
+    const n = parseInt(v, 16);
+    if (!isFinite(n)) return `rgba(125,211,252,${a})`;
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+  function drawShotTracers(ctx, W, H, project, focal, eye, role, state, px, py, yawDeg, meta) {
+    const shots = (state && state.shots) || [];
+    if (!shots.length) return;
+    const nowMs = performance.now();
+    const ageExtra = Math.max(0, Math.min(0.35, (nowMs - stateAt) / 1000));
+    const map = state.map || {};
+    const boxes = map.boxes || [], hunters = (state.combat && state.combat.hunters) || [];
+    const machines = state.combat ? (state.combat.machines || [state.combat.machine]) : [];
+    const isHunterView = role && role.type === 'hunter';
+    ctx.save();
+    for (const sh of shots) {
+      const age = (Number(sh.age) || 0) + ageExtra;
+      if (age < 0 || age > TRACER_LIFE) continue;
+      const fade = Math.max(0, 1 - age / TRACER_LIFE);
+      const x1 = Number(sh.x1), y1 = Number(sh.y1), x2 = Number(sh.x2), y2 = Number(sh.y2);
+      if (!isFinite(x1) || !isFinite(y1) || !isFinite(x2) || !isFinite(y2)) continue;
+      const own = Math.hypot(x1 - px, y1 - py) < 0.35;
+      // высота конца трассы: коробка/охотник/ELLIC/стена
+      let z2 = 0.95;
+      if (sh.hit) {
+        z2 = 0.8;
+        if (boxes.some(b => Math.hypot(b.x - x2, b.y - y2) < 0.9)) z2 = 0.45;
+        else if (machines.some(machine => Math.hypot(machine.x - x2, machine.y - y2) < 0.9)) z2 = 0.72;
+        else if (!hunters.some(h => Math.hypot(h.x - x2, h.y - y2) < 0.8)) z2 = 0.65;
+      }
+      const pe = project(x2, y2, z2);
+      if (!pe) continue;
+      let ps = null;
+      if (own) {
+        // собственный выстрел: начало — у ствола внизу экрана (проекция собственной позиции не видна)
+        const muzzleX = isHunterView ? W * 0.66 : (role.type === 'turret' ? W * (sh.id % 2 ? 0.90 : 0.10) : W * 0.5);
+        ps = { x: muzzleX, y: H * 0.9 };
+      } else {
+        // чужой выстрел: начало в мире (из ствола стрелка)
+        const fromMachine = machines.some(machine => Math.hypot(machine.x - x1, machine.y - y1) < 0.5);
+        const z1 = fromMachine ? 0.95 : 1.25;
+        ps = project(x1, y1, z1);
+        if (ps) {
+          // если начало чуть позади камеры — подтягиваем к границе экрана
+          if (ps.x < -40 || ps.x > W + 40) continue;
+        }
+      }
+      if (!ps) continue;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      // дымчатый след + яркое ядро
+      ctx.strokeStyle = colorA(sh.color, 0.28 * fade); ctx.lineWidth = Math.max(3, H * 0.014); ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(ps.x, ps.y); ctx.lineTo(pe.x, pe.y); ctx.stroke();
+      ctx.strokeStyle = colorA(sh.color, 0.85 * fade); ctx.lineWidth = Math.max(1.5, H * 0.0045);
+      ctx.beginPath(); ctx.moveTo(ps.x, ps.y); ctx.lineTo(pe.x, pe.y); ctx.stroke();
+      ctx.strokeStyle = `rgba(255,255,255,${(0.7 * fade).toFixed(2)})`; ctx.lineWidth = Math.max(1, H * 0.0018);
+      ctx.beginPath(); ctx.moveTo(ps.x, ps.y); ctx.lineTo(pe.x, pe.y); ctx.stroke();
+      if (sh.hit) {
+        // вспышка попадания в точке конца
+        const r = Math.max(4, H * 0.012 * (0.7 + (1 - fade) * 0.8));
+        const g = ctx.createRadialGradient(pe.x, pe.y, 0, pe.x, pe.y, r * 2.4);
+        g.addColorStop(0, `rgba(255,255,255,${(0.95 * fade).toFixed(2)})`);
+        g.addColorStop(0.35, colorA(sh.color, 0.75 * fade));
+        g.addColorStop(1, colorA(sh.color, 0));
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(pe.x, pe.y, r * 2.4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+    ctx.restore();
   }
   function drawTreeSprite(ctx, sx, bottom, scale) {
     const u = scale;
@@ -878,13 +1048,13 @@
       roundRect(ctx, sx - tw / 2, ay - r - 17, tw, 14, 4); ctx.fill();
       ctx.fillStyle = '#fff'; ctx.fillText(lbl, sx, ay - r - 4);
       ctx.restore();
-    } else if (sp.kind === 'machine' && role.type === 'hunter') {
+    } else if (sp.kind === 'machine') {
       const m = sp.data;
       const r = Math.max(10, Math.min(19, scale * 0.17));
       const cabTop = bottom - 1.34 * scale;
       const ay = Math.max(r + 4, cabTop - r - 14);
       const items = [];
-      if (m.pilot) items.push({ p: m.pilot, team: 'crew', text: 'Пилот' });
+      if (m.pilot) items.push({ p: m.pilot, team: 'crew', text: m.name || 'ELLIC' });
       for (const t of (m.turrets || [])) { if (t.active !== false && t.profile) items.push({ p: t.profile, team: 'crew', text: 'Турель ' + (t.seat + 1) }); }
       const gap = r * 2 + 22;
       ctx.save(); ctx.textAlign = 'center';
